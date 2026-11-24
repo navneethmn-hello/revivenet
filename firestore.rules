@@ -1,0 +1,334 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'mnnavneeth@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isRequestOwner(requestId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/repairRequests/$(requestId)) &&
+        get(/databases/$(database)/documents/repairRequests/$(requestId)).data.ownerId == request.auth.uid;
+    }
+
+    function isAssignedProvider(requestId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/repairRequests/$(requestId)) &&
+        get(/databases/$(database)/documents/repairRequests/$(requestId)).data.assignedTechId == request.auth.uid;
+    }
+
+    function isTerminalRepairStatus(status) {
+      return status in ['completed', 'cancelled', 'expired', 'unrepairable', 'closed'];
+    }
+
+    // Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Users: public-safe fields only; private PII sits in /users/{userId}/private/{docId}
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isSignedIn()
+                    && request.auth.uid == userId
+                    && incoming().uid == userId
+                    && (incoming().role != 'admin' || isAdmin())
+                    && (!('roles' in incoming()) || !('admin' in incoming().roles) || isAdmin());
+      allow update: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin())
+                    && (!incoming().diff(existing()).affectedKeys().hasAny(['role', 'roles', 'accountStatus', 'uid']) || isAdmin());
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+        allow create, update: if isValidId(userId) && isValidId(docId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    // Admin registry
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isSignedIn() && (request.auth.uid == adminId || isAdmin());
+      allow list, write: if false;
+    }
+
+    // Providers & Volunteer Profiles (non-PII directory + admin verification lock)
+    match /providers/{providerId} {
+      allow get: if isValidId(providerId);
+      allow list: if true;
+      allow create: if isValidId(providerId) && isSignedIn() && (
+        isAdmin() ||
+        (incoming().uid == request.auth.uid && incoming().verificationStatus == 'pending' && incoming().verified == false)
+      );
+      allow update: if isValidId(providerId) && isSignedIn() && (
+        isAdmin() ||
+        (existing().uid == request.auth.uid &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['verificationStatus', 'verified', 'electricallyQualified', 'uid', 'rating', 'reviewsCount', 'completedRepairs']))
+      );
+      allow delete: if isValidId(providerId) && isAdmin();
+
+      match /verificationDocs/{docId} {
+        allow get: if isValidId(providerId) && isValidId(docId) && isSignedIn() && (providerId == request.auth.uid || isAdmin());
+        allow list: if isSignedIn() && (providerId == request.auth.uid || isAdmin());
+        allow create, update: if isValidId(providerId) && isValidId(docId) && isSignedIn() && (providerId == request.auth.uid || isAdmin());
+        allow delete: if isValidId(providerId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    match /volunteerProfiles/{volunteerId} {
+      allow get: if isValidId(volunteerId);
+      allow list: if true;
+      allow create: if isValidId(volunteerId) && isSignedIn() && (
+        isAdmin() ||
+        (incoming().uid == request.auth.uid && (!('verificationStatus' in incoming()) || incoming().verificationStatus == 'pending'))
+      );
+      allow update: if isValidId(volunteerId) && isSignedIn() && (
+        isAdmin() ||
+        (existing().uid == request.auth.uid &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['verificationStatus', 'verified', 'electricallyQualified', 'uid']))
+      );
+      allow delete: if isValidId(volunteerId) && isAdmin();
+    }
+
+    // Devices
+    match /devices/{deviceId} {
+      allow get: if isValidId(deviceId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(deviceId) && isSignedIn() && incoming().ownerId == request.auth.uid;
+      allow update, delete: if isValidId(deviceId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Repair Requests (non-PII area & triage data; exact address/phone in /private subcollection)
+    match /repairRequests/{requestId} {
+      allow get: if isValidId(requestId);
+      allow list: if true;
+      allow create: if isValidId(requestId) && isSignedIn()
+                    && incoming().ownerId == request.auth.uid
+                    && incoming().status in ['draft', 'submitted', 'awaiting_volunteer'];
+      allow update: if isValidId(requestId) && isSignedIn() && (
+        isAdmin() ||
+        (
+          !isTerminalRepairStatus(existing().status) &&
+          incoming().ownerId == existing().ownerId &&
+          (
+            (existing().ownerId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'statusHistory', 'assignedTechId', 'assignedTechName',
+                'acceptedOfferId', 'customerConfirmation', 'disputeReason', 'updatedAt', 'serviceNotes'
+              ])) ||
+            (
+              (existing().assignedTechId == request.auth.uid || existing().assignedTechId == null) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'statusHistory', 'assignedTechId', 'assignedTechName',
+                'serviceNotes', 'updatedAt', 'matchedSparePart', 'completionDetails', 'unrepairableReason'
+              ])
+            )
+          )
+        )
+      );
+      allow delete: if isValidId(requestId) && isAdmin();
+
+      // Exact street address & consumer phone: strictly owner, accepted assigned provider, or admin
+      match /private/{docId} {
+        allow get: if isValidId(requestId) && isValidId(docId) && (isRequestOwner(requestId) || isAssignedProvider(requestId) || isAdmin());
+        allow list: if isRequestOwner(requestId) || isAssignedProvider(requestId) || isAdmin();
+        allow create, update: if isValidId(requestId) && isValidId(docId) && (isRequestOwner(requestId) || isAdmin());
+        allow delete: if isValidId(requestId) && isValidId(docId) && isAdmin();
+      }
+
+      // Provider offers on repair request
+      match /offers/{offerId} {
+        allow get: if isValidId(requestId) && isValidId(offerId) && isSignedIn() && (isRequestOwner(requestId) || existing().providerId == request.auth.uid || isAdmin());
+        allow list: if isSignedIn() && (isRequestOwner(requestId) || resource.data.providerId == request.auth.uid || isAdmin());
+        allow create: if isValidId(requestId) && isValidId(offerId) && isSignedIn() && incoming().providerId == request.auth.uid;
+        allow update: if isValidId(requestId) && isValidId(offerId) && isSignedIn() && (
+          isAdmin() ||
+          (isRequestOwner(requestId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (existing().providerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'priceEstimate', 'message', 'updatedAt']))
+        );
+        allow delete: if isValidId(requestId) && isValidId(offerId) && isAdmin();
+      }
+
+      // Coordination thread messages (participants or admin)
+      match /messages/{messageId} {
+        allow get: if isValidId(requestId) && isValidId(messageId) && (isRequestOwner(requestId) || isAssignedProvider(requestId) || isAdmin());
+        allow list: if isRequestOwner(requestId) || isAssignedProvider(requestId) || isAdmin();
+        allow create: if isValidId(requestId) && isValidId(messageId) && isSignedIn()
+                      && incoming().senderId == request.auth.uid
+                      && (isRequestOwner(requestId) || isAssignedProvider(requestId) || isAdmin());
+        allow update, delete: if isValidId(requestId) && isValidId(messageId) && isAdmin();
+      }
+
+      // Completion evidence
+      match /evidence/{evidenceId} {
+        allow get: if isValidId(requestId) && isValidId(evidenceId);
+        allow list: if true;
+        allow create: if isValidId(requestId) && isValidId(evidenceId) && isSignedIn() && (isAssignedProvider(requestId) || isRequestOwner(requestId) || isAdmin());
+        allow update, delete: if isValidId(requestId) && isValidId(evidenceId) && isAdmin();
+      }
+    }
+
+    // Diagnoses
+    match /diagnoses/{diagnosisId} {
+      allow get: if isValidId(diagnosisId);
+      allow list: if true;
+      allow create, update: if isValidId(diagnosisId) && isSignedIn();
+      allow delete: if isValidId(diagnosisId) && isAdmin();
+    }
+
+    // Spare Parts Inventory
+    match /spareParts/{partId} {
+      allow get: if isValidId(partId);
+      allow list: if true;
+      allow create: if isValidId(partId) && isSignedIn() && incoming().ownerId == request.auth.uid;
+      allow update: if isValidId(partId) && isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        isAdmin() ||
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'availability', 'inStockCount', 'availableQuantity',
+          'reservedQuantity', 'activeReservations', 'donorApproved', 'updatedAt'
+        ])
+      );
+      allow delete: if isValidId(partId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /private/{docId} {
+        allow get: if isValidId(partId) && isValidId(docId) && isSignedIn() && (
+          get(/databases/$(database)/documents/spareParts/$(partId)).data.ownerId == request.auth.uid ||
+          existing().approvedReserverId == request.auth.uid ||
+          isAdmin()
+        );
+        allow list: if isSignedIn() && (
+          get(/databases/$(database)/documents/spareParts/$(partId)).data.ownerId == request.auth.uid ||
+          isAdmin()
+        );
+        allow create, update: if isValidId(partId) && isValidId(docId) && isSignedIn() && (
+          get(/databases/$(database)/documents/spareParts/$(partId)).data.ownerId == request.auth.uid ||
+          isAdmin()
+        );
+        allow delete: if isValidId(partId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    // Repair Guides
+    match /repairGuides/{guideId} {
+      allow get: if isValidId(guideId);
+      allow list: if true;
+      allow create, update, delete: if isValidId(guideId) && isAdmin();
+    }
+
+    // Immutable Digital Service Passports (append-only)
+    match /itemRepairHistory/{historyId} {
+      allow get: if isValidId(historyId);
+      allow list: if true;
+      allow create: if isValidId(historyId) && isSignedIn();
+      allow update, delete: if false;
+    }
+
+    match /passports/{passportId} {
+      allow get: if isValidId(passportId);
+      allow list: if true;
+      allow create: if isValidId(passportId) && isSignedIn();
+      allow update, delete: if false;
+    }
+
+    // Reviews
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if true;
+      allow create: if isValidId(reviewId) && isSignedIn() && incoming().reviewerId == request.auth.uid;
+      allow update, delete: if isValidId(reviewId) && isAdmin();
+    }
+
+    // Audit Events (append-only)
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && (isAdmin() || (isSignedIn() && existing().actorId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.actorId == request.auth.uid);
+      allow create: if isValidId(eventId) && isSignedIn() && incoming().actorId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Per-user Notifications
+    match /notifications/{userId}/items/{notificationId} {
+      allow get: if isValidId(userId) && isValidId(notificationId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow create: if isValidId(userId) && isValidId(notificationId) && isSignedIn();
+      allow update: if isValidId(userId) && isValidId(notificationId) && isSignedIn() && request.auth.uid == userId
+                    && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'readAt']);
+      allow delete: if isValidId(userId) && isValidId(notificationId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Conduct Reports & Moderation
+    match /conductReports/{reportId} {
+      allow get: if isValidId(reportId) && (isAdmin() || (isSignedIn() && existing().reporterId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.reporterId == request.auth.uid);
+      allow create: if isValidId(reportId) && isSignedIn() && incoming().reporterId == request.auth.uid;
+      allow update, delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // Community Repair Sessions (Organisations / Repair Cafes)
+    match /repairSessions/{sessionId} {
+      allow get: if isValidId(sessionId);
+      allow list: if true;
+      allow create: if isValidId(sessionId) && isSignedIn();
+      allow update: if isValidId(sessionId) && isSignedIn();
+      allow delete: if isValidId(sessionId) && isAdmin();
+    }
+
+    // Platform Configuration & Reference Catalog (Admin write only)
+    match /config/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if true;
+      allow write: if isValidId(configId) && isAdmin();
+    }
+
+    match /reference/{refId} {
+      allow get: if isValidId(refId);
+      allow list: if true;
+      allow write: if isValidId(refId) && isAdmin();
+    }
+
+    // Conversations & Legacy Chat Messages (participant-scoped)
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isSignedIn() && (request.auth.uid in existing().participantIds || isAdmin());
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.participantIds || isAdmin());
+      allow create: if isValidId(conversationId) && isSignedIn() && (request.auth.uid in incoming().participantIds || isAdmin());
+      allow update: if isValidId(conversationId) && isSignedIn() && (request.auth.uid in existing().participantIds || isAdmin());
+      allow delete: if isValidId(conversationId) && isAdmin();
+
+      match /messages/{messageId} {
+        allow get: if isValidId(conversationId) && isValidId(messageId) && isSignedIn() && (request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds || isAdmin());
+        allow list: if isSignedIn() && (request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds || isAdmin());
+        allow create: if isValidId(conversationId) && isValidId(messageId) && isSignedIn() && incoming().senderId == request.auth.uid && (request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds || isAdmin());
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    // Platform Statistics (read public, admin write)
+    match /platformStatistics/{statsId} {
+      allow get: if isValidId(statsId);
+      allow list: if true;
+      allow write: if isValidId(statsId) && isAdmin();
+    }
+  }
+}

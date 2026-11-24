@@ -1,0 +1,6 @@
+{
+  "name": "Revive Network - Electronics Repair & Triage",
+  "description": "Mobile-first digital triage platform connecting broken household electronics with local repair technicians, salvaged spare parts, and community fixers to stop e-waste.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

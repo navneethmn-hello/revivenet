@@ -1,0 +1,1462 @@
+import {
+  AdminPlatformConfig,
+  ApplianceCategory,
+  ApplianceEmissionsMeta,
+  ApplianceItem,
+  CostBenefitRecommendation,
+  CostBenefitResult,
+  CostSnapshot,
+  PartReservationRecord,
+  ProviderTier,
+  RepairStatus,
+  RepairTicket,
+  SparePart,
+  Technician,
+  UserRole,
+} from '../types';
+import { APPLIANCES_DATABASE, MOCK_PARTS_INVENTORY, MOCK_TECHNICIANS } from './repairDatabase';
+
+export const DEFAULT_ADMIN_CONFIG: AdminPlatformConfig = {
+  costThresholds: {
+    repairMaxRatio: 0.4,
+    considerMaxRatio: 0.7,
+  },
+  hardGatedAppliances: ['microwave', 'geyser'],
+  matchWeights: {
+    skillAndFaultFit: 30,
+    availability: 20,
+    distance: 15,
+    experience: 15,
+    rating: 10,
+    verificationLevel: 10,
+  },
+  defaultMaxRadiusKm: 15,
+  version: 'revive-spec-v2.2',
+};
+
+export function getApplianceById(applianceId: string): ApplianceItem | undefined {
+  return APPLIANCES_DATABASE.find((a) => a.id === applianceId);
+}
+
+export function getSymptomById(appliance: ApplianceItem, symptomId: string) {
+  return appliance.symptoms.find((s) => s.id === symptomId);
+}
+
+// ==========================================
+// 0. Geohash, Haversine & 500m Privacy Rounding (Sec 7)
+// ==========================================
+
+const BASE32 = '0123456789bcdefghjkmnpqrstuvwxyz';
+
+export function encodeGeohash(lat: number, lng: number, precision = 6): string {
+  let idx = 0;
+  let bit = 0;
+  let evenBit = true;
+  let geohash = '';
+  let latMin = -90.0;
+  let latMax = 90.0;
+  let lngMin = -180.0;
+  let lngMax = 180.0;
+
+  while (geohash.length < precision) {
+    if (evenBit) {
+      const lngMid = (lngMin + lngMax) / 2;
+      if (lng >= lngMid) {
+        idx = idx * 2 + 1;
+        lngMin = lngMid;
+      } else {
+        idx = idx * 2;
+        lngMax = lngMid;
+      }
+    } else {
+      const latMid = (latMin + latMax) / 2;
+      if (lat >= latMid) {
+        idx = idx * 2 + 1;
+        latMin = latMid;
+      } else {
+        idx = idx * 2;
+        latMax = latMid;
+      }
+    }
+    evenBit = !evenBit;
+    if (++bit === 5) {
+      geohash += BASE32[idx];
+      bit = 0;
+      idx = 0;
+    }
+  }
+  return geohash;
+}
+
+export function computeHaversineKm(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c * 10) / 10;
+}
+
+/**
+ * Rounds coordinates to ~500 m precision (0.0045 deg ≈ 500 m) before acceptance
+ */
+export function roundCoordinates500m(lat: number, lng: number): { lat: number; lng: number } {
+  const step = 0.0045;
+  return {
+    lat: Math.round((Math.round(lat / step) * step) * 10000) / 10000,
+    lng: Math.round((Math.round(lng / step) * step) * 10000) / 10000,
+  };
+}
+
+export function isWithinRadiusKm(
+  centerLat: number,
+  centerLng: number,
+  targetLat: number,
+  targetLng: number,
+  radiusKm: number
+): boolean {
+  return computeHaversineKm(centerLat, centerLng, targetLat, targetLng) <= radiusKm;
+}
+
+// ==========================================
+// 1. Formal State Machine (Sec 6.1 + Backwards-Compatible Aliases)
+// ==========================================
+
+export const VALID_REPAIR_TRANSITIONS: Record<RepairStatus, RepairStatus[]> = {
+  // Primary Specification Flow (Sec 6.1)
+  draft: ['submitted', 'cancelled'],
+  submitted: ['offered', 'awaiting_volunteer', 'triage', 'cancelled', 'expired'],
+  offered: ['accepted', 'cancelled', 'expired'],
+  accepted: ['scheduled', 'in_progress', 'cancelled'],
+  scheduled: ['in_progress', 'cancelled'],
+  in_progress: ['awaiting_confirmation', 'awaiting_parts', 'unrepairable', 'cancelled'],
+  awaiting_confirmation: ['completed', 'disputed'],
+  completed: [],
+  unrepairable: [],
+  disputed: ['completed', 'cancelled', 'in_repair'],
+  expired: [],
+  // Legacy / Backwards-Compatible Pipeline
+  awaiting_volunteer: ['offered', 'assigned', 'cancelled', 'expired'],
+  triage: ['offered', 'assigned', 'cancelled'],
+  assigned: ['scheduled', 'in_repair', 'in_progress', 'awaiting_parts', 'cancelled'],
+  in_repair: ['awaiting_parts', 'repaired', 'awaiting_confirmation', 'unrepairable', 'cancelled'],
+  awaiting_parts: ['in_repair', 'in_progress', 'cancelled'],
+  repaired: ['customer_confirmed', 'completed', 'disputed', 'closed'],
+  customer_confirmed: ['closed', 'completed'],
+  closed: [],
+  cancelled: [],
+};
+
+export function isValidStateTransition(from: RepairStatus, to: RepairStatus): boolean {
+  if (from === to) return true;
+  const allowed = VALID_REPAIR_TRANSITIONS[from];
+  return allowed ? allowed.includes(to) : false;
+}
+
+export function getLegalNextStatuses(current: RepairStatus, role?: UserRole): RepairStatus[] {
+  const allowed = VALID_REPAIR_TRANSITIONS[current] || [];
+  if (!role || role === 'admin') return allowed;
+
+  if (role === 'customer') {
+    const customerTargets: RepairStatus[] = ['submitted', 'accepted', 'scheduled', 'completed', 'customer_confirmed', 'disputed', 'cancelled'];
+    return allowed.filter((s) => customerTargets.includes(s));
+  }
+
+  // volunteer / independent_pro / organisation
+  const providerTargets: RepairStatus[] = [
+    'offered',
+    'assigned',
+    'scheduled',
+    'in_progress',
+    'in_repair',
+    'awaiting_parts',
+    'awaiting_confirmation',
+    'repaired',
+    'unrepairable',
+    'cancelled',
+  ];
+  return allowed.filter((s) => providerTargets.includes(s));
+}
+
+export function canActorTransitionStatus(
+  from: RepairStatus,
+  to: RepairStatus,
+  role: UserRole
+): { allowed: boolean; reason?: string } {
+  if (!isValidStateTransition(from, to)) {
+    return { allowed: false, reason: `Illegal status transition from '${from}' to '${to}'.` };
+  }
+  const legalForRole = getLegalNextStatuses(from, role);
+  if (from !== to && !legalForRole.includes(to)) {
+    return {
+      allowed: false,
+      reason: `Role '${role}' is not permitted to transition repair from '${from}' to '${to}'.`,
+    };
+  }
+  return { allowed: true };
+}
+
+// ==========================================
+// 2. Customer Privacy Masking (Sec 6.3 & 7.2)
+// ==========================================
+
+export function maskCustomerPII(
+  phone: string,
+  address: string,
+  locality?: string,
+  isUnlocked = false
+): {
+  maskedPhone: string;
+  maskedAddress: string;
+  displayPhone: string;
+  displayAddress: string;
+  isMasked: boolean;
+} {
+  const cleanPhone = (phone || '').trim();
+  const maskedPhone =
+    cleanPhone.length > 6
+      ? `${cleanPhone.slice(0, 4)} XXXX ${cleanPhone.slice(-4)}`
+      : '+91 98XXX X0214';
+
+  const maskedAddress =
+    locality ||
+    (address || '')
+      .replace(/^(Flat|Villa|House|Apartment|No\.|#)\s*[^,]+,\s*/i, '')
+      .replace(/^[\w\d\s\-#]+,\s*/, '')
+      .trim() ||
+    'Local Neighborhood (Unlocked after acceptance)';
+
+  return {
+    maskedPhone,
+    maskedAddress,
+    displayPhone: isUnlocked ? phone : maskedPhone,
+    displayAddress: isUnlocked ? address : maskedAddress,
+    isMasked: !isUnlocked,
+  };
+}
+
+/**
+ * Redacts private request fields (exact location, coordinates, phone) unless viewer is owner, admin, or accepted provider.
+ */
+export function redactTicketLocationForViewer(
+  ticket: RepairTicket,
+  viewerId?: string,
+  viewerRole?: UserRole
+): RepairTicket & { locationRedacted: boolean } {
+  const isOwner = Boolean(viewerId && ticket.ownerId && viewerId === ticket.ownerId);
+  const isAdmin = viewerRole === 'admin';
+  const isAcceptedProvider = Boolean(
+    viewerId &&
+      ticket.assignedTechId &&
+      viewerId === ticket.assignedTechId &&
+      ['accepted', 'scheduled', 'in_progress', 'awaiting_confirmation', 'completed', 'assigned', 'in_repair', 'repaired', 'customer_confirmed', 'closed'].includes(ticket.status)
+  );
+
+  if (isOwner || isAdmin || isAcceptedProvider) {
+    return { ...ticket, locationRedacted: false };
+  }
+
+  const pii = maskCustomerPII(ticket.consumerPhone, ticket.consumerAddress, ticket.locality, false);
+  const rounded =
+    typeof ticket.lat === 'number' && typeof ticket.lng === 'number'
+      ? roundCoordinates500m(ticket.lat, ticket.lng)
+      : undefined;
+
+  return {
+    ...ticket,
+    consumerPhone: pii.maskedPhone,
+    consumerAddress: pii.maskedAddress,
+    lat: rounded?.lat ?? ticket.roundedLat,
+    lng: rounded?.lng ?? ticket.roundedLng,
+    locationRedacted: true,
+  };
+}
+
+// ==========================================
+// 3. Deterministic Safety Engine (Sec 5.1, 5.2, 14)
+// ==========================================
+
+export function evaluateSafetyPolicy(
+  applianceId: string,
+  category?: string,
+  hardGatedList: string[] = DEFAULT_ADMIN_CONFIG.hardGatedAppliances
+): {
+  isLocked: boolean;
+  severity: 'safe' | 'moderate' | 'lethal_hazard';
+  isHighHazard: boolean;
+  diyAllowed: boolean;
+  warningMessage: string;
+  reason?: string;
+  badgeText: string;
+  mandatoryEscalation: boolean;
+  prohibitedActions: string[];
+} {
+  const idLower = (applianceId || '').toLowerCase();
+  const catLower = (category || '').toLowerCase();
+
+  const isLethal =
+    hardGatedList.some((g) => idLower.includes(g.toLowerCase())) ||
+    idLower.includes('microwave') ||
+    idLower.includes('geyser') ||
+    catLower.includes('water heater');
+
+  if (isLethal) {
+    const reason =
+      'CRITICAL LETHAL ELECTRICAL HAZARD: Microwave capacitors store lethal voltage (>2,000V) and Geyser immersion elements present 230V short/scald risks (Immersion Shock Risk & Lethal Voltage Risk). Internal DIY disassembly is strictly prohibited.';
+    return {
+      isLocked: true,
+      severity: 'lethal_hazard',
+      isHighHazard: true,
+      diyAllowed: false,
+      warningMessage: reason,
+      mandatoryEscalation: true,
+      reason,
+      badgeText: 'Pro-Only Required (Lethal Voltage)',
+      prohibitedActions: [
+        'Do not remove metal chassis cover',
+        'Do not touch or probe high-voltage capacitor',
+        'Do not attempt internal DIY wiring repairs',
+      ],
+    };
+  }
+
+  const isModerate =
+    idLower.includes('washing_machine') ||
+    idLower.includes('refrigerator') ||
+    idLower.includes('air_conditioner') ||
+    idLower.includes('room_heater') ||
+    idLower.includes('induction');
+
+  if (isModerate) {
+    const reason =
+      'Moderate mechanical or mains voltage hazard. Disconnect all power completely before inspection.';
+    return {
+      isLocked: false,
+      severity: 'moderate',
+      isHighHazard: false,
+      diyAllowed: true,
+      warningMessage: reason,
+      mandatoryEscalation: false,
+      reason,
+      badgeText: 'Caution Advised (Unplug Mains)',
+      prohibitedActions: ['Never test with wet hands', 'Do not bypass thermal safety switches'],
+    };
+  }
+
+  return {
+    isLocked: false,
+    severity: 'safe',
+    isHighHazard: false,
+    diyAllowed: true,
+    warningMessage: '',
+    mandatoryEscalation: false,
+    badgeText: 'Community Fixer Friendly',
+    prohibitedActions: [],
+  };
+}
+
+export function checkSafetyGating(
+  appliance: ApplianceItem,
+  hardGatedList: string[] = DEFAULT_ADMIN_CONFIG.hardGatedAppliances
+): {
+  isLocked: boolean;
+  severity: 'safe' | 'moderate' | 'lethal_hazard';
+  reason?: string;
+  badgeText: string;
+} {
+  const policy = evaluateSafetyPolicy(appliance.id, appliance.category, hardGatedList);
+  return {
+    isLocked: policy.isLocked,
+    severity: policy.severity,
+    reason: policy.reason || appliance.dangerWarning,
+    badgeText: policy.badgeText,
+  };
+}
+
+// ==========================================
+// 4. Cost-Benefit Engine (Sec 5.3)
+// ==========================================
+
+export function getCostBenefitRecommendation(
+  ratio: number,
+  thresholds = DEFAULT_ADMIN_CONFIG.costThresholds
+): CostBenefitRecommendation {
+  if (ratio < thresholds.repairMaxRatio) return 'Repair';
+  if (ratio <= thresholds.considerMaxRatio) return 'Consider';
+  return 'Replace';
+}
+
+export function calculateCostBenefit(
+  applianceId: string,
+  symptomId: string,
+  options?: {
+    providerTier?: ProviderTier;
+    additionalCost?: number;
+    deviceAgeYears?: number;
+    thresholds?: { repairMaxRatio: number; considerMaxRatio: number };
+    hardGatedList?: string[];
+  }
+): CostBenefitResult | null {
+  const appliance = getApplianceById(applianceId);
+  if (!appliance) return null;
+
+  const symptom = getSymptomById(appliance, symptomId);
+  if (!symptom) return null;
+
+  const avgPartCost = Math.round((symptom.partCostMin + symptom.partCostMax) / 2);
+  const safetyPolicy = evaluateSafetyPolicy(
+    appliance.id,
+    appliance.category,
+    options?.hardGatedList || DEFAULT_ADMIN_CONFIG.hardGatedAppliances
+  );
+  const isHighHazard = safetyPolicy.severity === 'lethal_hazard';
+  const diyAllowed = appliance.diyAllowed && !isHighHazard;
+
+  // Volunteers charge zero labour per Sec 5.3 (unless hard-gated pro required)
+  const effectiveTier = isHighHazard ? 'independent_pro' : options?.providerTier || symptom.recommendedTier;
+  const labourCost =
+    effectiveTier === 'volunteer' && options?.providerTier === 'volunteer' ? 0 : symptom.laborCost;
+  const additionalCost = options?.additionalCost || 0;
+
+  const totalRepairCost = avgPartCost + labourCost + additionalCost;
+  const replacementCost = symptom.replacementCost;
+  const netSavings = Math.max(0, replacementCost - totalRepairCost);
+  const percentSaved = replacementCost > 0 ? Math.round((netSavings / replacementCost) * 100) : 0;
+  const ratio = replacementCost > 0 ? Math.round((totalRepairCost / replacementCost) * 1000) / 1000 : 1;
+
+  const thresholds = options?.thresholds || DEFAULT_ADMIN_CONFIG.costThresholds;
+  const recommendation = getCostBenefitRecommendation(ratio, thresholds);
+
+  const expectedLifespan = appliance.typicalLifespanYears || 8;
+  const deviceAgeYears = options?.deviceAgeYears ?? Math.round(expectedLifespan * 0.4);
+  const remainingLifespanYears = Math.max(1, expectedLifespan - deviceAgeYears);
+
+  const costSnapshot: CostSnapshot = {
+    partsCost: avgPartCost,
+    labourCost,
+    additionalCost,
+    totalRepairCost,
+    replacementCost,
+    savings: replacementCost - totalRepairCost,
+    ratio,
+    recommendation,
+    deviceAgeYears,
+    expectedLifespanYears: expectedLifespan,
+    remainingLifespanYears,
+    thresholdsUsed: { ...thresholds },
+    computedAt: new Date().toISOString(),
+  };
+
+  const verdict = `Repairing this saves you roughly ₹${netSavings.toLocaleString('en-IN')} compared to buying a new ${appliance.name.toLowerCase()}.`;
+
+  return {
+    appliance,
+    symptom,
+    avgPartCost,
+    totalRepairCost,
+    replacementCost,
+    netSavings,
+    percentSaved,
+    ratio,
+    recommendation,
+    costSnapshot,
+    verdict,
+    carbonKgSaved: symptom.carbonKgSaved,
+    ewasteKgDiverted: symptom.ewasteKgDiverted,
+    isHighHazard,
+    diyAllowed,
+    recommendedTier: effectiveTier,
+  };
+}
+
+// ==========================================
+// 5. Weighted Multi-Criteria Provider Matching (Sec 5.4)
+// ==========================================
+
+export function matchProviders(
+  technicians: Technician[] = MOCK_TECHNICIANS,
+  category: ApplianceCategory,
+  userTierPreference?: ProviderTier | 'all',
+  maxDistanceKm = 15,
+  applianceId = '',
+  hardGatedList = DEFAULT_ADMIN_CONFIG.hardGatedAppliances
+): Technician[] {
+  return matchProvidersWeighted(
+    technicians,
+    category,
+    userTierPreference,
+    maxDistanceKm,
+    applianceId,
+    hardGatedList
+  );
+}
+
+export function matchProvidersWeighted(
+  technicians: Technician[] = MOCK_TECHNICIANS,
+  category: ApplianceCategory,
+  userTierPreference?: ProviderTier | 'all',
+  maxDistanceKm = 15,
+  applianceId = '',
+  hardGatedList = DEFAULT_ADMIN_CONFIG.hardGatedAppliances,
+  weights = DEFAULT_ADMIN_CONFIG.matchWeights
+): Technician[] {
+  const isHardGated = Boolean(
+    applianceId &&
+      evaluateSafetyPolicy(applianceId, category, hardGatedList).isLocked
+  );
+
+  return technicians
+    .filter((tech) => {
+      // Hard Filter 1: Active & verified
+      if (tech.active === false || tech.paused === true) return false;
+      if (tech.verificationStatus && tech.verificationStatus !== 'verified') return false;
+      if (tech.verified === false) return false;
+
+      // Hard Filter 2: Supports category
+      if (!tech.skills.includes(category)) return false;
+
+      // Hard Filter 3: Hard-gated appliances strictly require verified independent_pro + electricallyQualified
+      if (isHardGated) {
+        const isElectricallyQualified = tech.electricallyQualified ?? tech.tier === 'independent_pro';
+        if (tech.tier !== 'independent_pro' || !isElectricallyQualified) return false;
+      }
+
+      // Hard Filter 4: Within maximum radius
+      const effectiveRadius = Math.min(maxDistanceKm, tech.serviceRadiusKm || maxDistanceKm);
+      if (tech.distanceKm > effectiveRadius && tech.distanceKm > maxDistanceKm) return false;
+
+      // Tier preference filter
+      if (userTierPreference && userTierPreference !== 'all') {
+        if (tech.tier !== userTierPreference) return false;
+      }
+
+      return true;
+    })
+    .map((tech) => {
+      // Sec 5.4 exact 100-point scoring weights:
+      // Skill & fault fit (30), Availability (20), Distance/Travel time (15),
+      // Experience (15), Damped rating (10), Verification level (10)
+      const hasCategorySkill = tech.skills.includes(category);
+      const hasFaultTag = Boolean(
+        applianceId &&
+          tech.skillTags?.some((tag) =>
+            tag.toLowerCase().includes(applianceId.replace('_', ' '))
+          )
+      );
+      const skillFitScore = hasCategorySkill
+        ? hasFaultTag
+          ? weights.skillAndFaultFit
+          : Math.round(weights.skillAndFaultFit * 0.85)
+        : 0;
+
+      const availabilityScore =
+        tech.availability === 'Available Today'
+          ? weights.availability
+          : tech.availability === 'Next Day'
+          ? Math.round(weights.availability * 0.7)
+          : Math.round(weights.availability * 0.5);
+
+      const distanceRatio = Math.max(0, 1 - tech.distanceKm / Math.max(1, maxDistanceKm));
+      const distanceScore = distanceRatio * weights.distance;
+
+      const repairsCount = tech.completedRepairs ?? tech.reviewsCount ?? 0;
+      const experienceScore = Math.min(weights.experience, (repairsCount / 50) * weights.experience);
+
+      // Damped Bayesian rating (shrinks low-review providers toward 3.8 prior)
+      const dampedRating = (tech.rating * repairsCount + 3.8 * 5) / (repairsCount + 5);
+      const ratingScore = (dampedRating / 5) * weights.rating;
+
+      const vLevel = tech.verificationLevel || (tech.tier === 'repair_cafe' ? 'organisation_backed' : 'identity_skill');
+      const verificationScore =
+        vLevel === 'organisation_backed'
+          ? weights.verificationLevel
+          : vLevel === 'identity_skill'
+          ? weights.verificationLevel * 0.85
+          : weights.verificationLevel * 0.6;
+
+      const matchScore = Math.round(
+        skillFitScore +
+          availabilityScore +
+          distanceScore +
+          experienceScore +
+          ratingScore +
+          verificationScore
+      );
+
+      const matchReasons: string[] = [];
+      if (repairsCount > 0) {
+        matchReasons.push(`Fixed ${repairsCount} appliances`);
+      }
+      matchReasons.push(`${tech.distanceKm} km`);
+      if (tech.availability === 'Available Today') {
+        matchReasons.push('Available today');
+      } else {
+        matchReasons.push(tech.availability);
+      }
+      if (isHardGated && (tech.electricallyQualified ?? tech.tier === 'independent_pro')) {
+        matchReasons.push('Electrically qualified');
+      }
+
+      return {
+        ...tech,
+        matchScore,
+        matchReasons,
+      };
+    })
+    .sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0));
+}
+
+// ==========================================
+// 6. Spare Parts HV Guard & 5-Step Exchange (Sec 8)
+// ==========================================
+
+const FORBIDDEN_HV_KEYWORDS = [
+  'microwave capacitor',
+  'high voltage capacitor',
+  'hv capacitor',
+  'microwave transformer',
+  'hv transformer',
+  'magnetron',
+  'high-voltage diode',
+  'hv diode',
+];
+
+export function validateSparePartListing(part: {
+  partName: string;
+  specs?: string;
+  compatibleAppliances?: string[];
+  voltageRating?: string;
+}): { isValid: boolean; reason?: string } {
+  const combined = `${part.partName || ''} ${part.specs || ''} ${part.voltageRating || ''}`.toLowerCase();
+
+  for (const forbidden of FORBIDDEN_HV_KEYWORDS) {
+    if (combined.includes(forbidden)) {
+      return {
+        isValid: false,
+        reason: `Safety Policy Violation: High-voltage components (${forbidden}) cannot be listed on the community spare-parts exchange due to lethal capacitor/transformer hazards.`,
+      };
+    }
+  }
+
+  // Also reject microwave high-voltage parts explicitly
+  const isMicrowave = (part.compatibleAppliances || []).some((a) =>
+    a.toLowerCase().includes('microwave')
+  );
+  if (isMicrowave && (combined.includes('capacitor') || combined.includes('transformer'))) {
+    return {
+      isValid: false,
+      reason:
+        'Safety Policy Violation: Microwave high-voltage capacitors and transformers cannot be listed on the Spare Parts Exchange.',
+    };
+  }
+
+  return { isValid: true };
+}
+
+export function findCompatibleSpareParts(
+  symptomCompatibleParts: string[],
+  applianceId: string,
+  inventory: SparePart[] = MOCK_PARTS_INVENTORY,
+  maxDistanceKm = 15
+): SparePart[] {
+  return inventory.filter((part) => {
+    if (part.status === 'withdrawn' || part.status === 'removed' || part.status === 'collected') {
+      return false;
+    }
+    if (part.distanceKm > maxDistanceKm) return false;
+
+    const directCompatible = (part.compatibleAppliances || []).includes(applianceId);
+    if (directCompatible) return true;
+
+    const searchTokens = symptomCompatibleParts.map((p) => p.toLowerCase());
+    const partNameLower = (part.partName || '').toLowerCase();
+    const specsLower = (part.specs || '').toLowerCase();
+
+    return searchTokens.some((tok) => {
+      const keywords = tok.split(' ').filter((w) => w.length > 3);
+      return keywords.some((kw) => partNameLower.includes(kw) || specsLower.includes(kw));
+    });
+  });
+}
+
+export function reservePartStock(
+  part: SparePart,
+  repairRequestId: string,
+  reservedBy: string,
+  quantity = 1,
+  reservedByName?: string
+): SparePart & { success: boolean; updatedPart: SparePart; reservationId?: string; error?: string } {
+  const hvCheck = validateSparePartListing(part);
+  if (!hvCheck.isValid) {
+    return { ...part, success: false, updatedPart: part, error: hvCheck.reason };
+  }
+
+  const currentAvailable =
+    part.availableQuantity !== undefined ? part.availableQuantity : part.inStockCount;
+
+  if (currentAvailable < quantity) {
+    return {
+      ...part,
+      success: false,
+      updatedPart: part,
+      error: `Insufficient stock: requested ${quantity}, available ${currentAvailable}`,
+    };
+  }
+
+  const reservationId = `res_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+
+  const newReservation: PartReservationRecord = {
+    reservationId,
+    repairRequestId,
+    reservedBy,
+    reservedByName,
+    quantity,
+    status: 'pending_approval',
+    donorConfirmed: false,
+    collectorConfirmed: false,
+    createdAt: now,
+    expiresAt,
+  };
+
+  const newAvailable = currentAvailable - quantity;
+  const updatedPart: SparePart = {
+    ...part,
+    availableQuantity: newAvailable,
+    reservedQuantity: (part.reservedQuantity || 0) + quantity,
+    inStockCount: newAvailable,
+    status: newAvailable === 0 ? 'reserved' : part.status || 'available',
+    activeReservations: [...(part.activeReservations || []), newReservation],
+  };
+
+  return { ...updatedPart, success: true, updatedPart, reservationId };
+}
+
+export function approvePartReservation(
+  part: SparePart,
+  reservationId: string,
+  approve: boolean
+): SparePart & { success: boolean; updatedPart: SparePart } {
+  const existing = (part.activeReservations || []).find((r) => r.reservationId === reservationId);
+  if (!existing) return { ...part, success: false, updatedPart: part };
+
+  if (!approve) {
+    return releasePartStock(part, reservationId);
+  }
+
+  const updatedReservations: PartReservationRecord[] = (part.activeReservations || []).map((r) =>
+    r.reservationId === reservationId ? { ...r, status: 'approved' } : r
+  );
+
+  const updatedPart: SparePart = {
+    ...part,
+    activeReservations: updatedReservations,
+  };
+
+  return { ...updatedPart, success: true, updatedPart };
+}
+
+export function confirmPartCollection(
+  part: SparePart,
+  reservationId: string,
+  side: 'donor' | 'collector'
+): SparePart & { success: boolean; bothConfirmed: boolean; updatedPart: SparePart } {
+  const existing = (part.activeReservations || []).find((r) => r.reservationId === reservationId);
+  if (!existing) return { ...part, success: false, bothConfirmed: false, updatedPart: part };
+
+  const updatedRes: PartReservationRecord = {
+    ...existing,
+    donorConfirmed: side === 'donor' ? true : existing.donorConfirmed,
+    collectorConfirmed: side === 'collector' ? true : existing.collectorConfirmed,
+  };
+  const bothConfirmed = Boolean(updatedRes.donorConfirmed && updatedRes.collectorConfirmed);
+  if (bothConfirmed) {
+    updatedRes.status = 'collected';
+  }
+
+  const updatedPart: SparePart = {
+    ...part,
+    status: bothConfirmed && (part.availableQuantity ?? part.inStockCount) === 0 ? 'collected' : part.status,
+    activeReservations: (part.activeReservations || []).map((r) =>
+      r.reservationId === reservationId ? updatedRes : r
+    ),
+  };
+
+  return { ...updatedPart, success: true, bothConfirmed, updatedPart };
+}
+
+export function releasePartStock(
+  part: SparePart,
+  reservationIdOrTicketId: string
+): SparePart & { success: boolean; updatedPart: SparePart } {
+  const existing = (part.activeReservations || []).find(
+    (r) =>
+      r.reservationId === reservationIdOrTicketId ||
+      r.repairRequestId === reservationIdOrTicketId ||
+      (r as any).ticketId === reservationIdOrTicketId
+  );
+  if (!existing) {
+    return { ...part, success: false, updatedPart: part };
+  }
+
+  const updatedReservations = (part.activeReservations || []).filter(
+    (r) => r.reservationId !== existing.reservationId
+  );
+  const currentAvailable =
+    part.availableQuantity !== undefined ? part.availableQuantity : part.inStockCount;
+
+  const updatedPart: SparePart = {
+    ...part,
+    availableQuantity: currentAvailable + existing.quantity,
+    reservedQuantity: Math.max(0, (part.reservedQuantity || 0) - existing.quantity),
+    inStockCount: currentAvailable + existing.quantity,
+    status: 'available',
+    activeReservations: updatedReservations,
+  };
+
+  return { ...updatedPart, success: true, updatedPart };
+}
+
+// ==========================================
+// 7. Empirical LCA Impact Engine (Sec 15)
+// ==========================================
+
+export const APPLIANCE_EMISSIONS_REFERENCE: Record<string, ApplianceEmissionsMeta> = {
+  ceiling_fan: {
+    applianceId: 'ceiling_fan',
+    referenceWeightKg: 3.8,
+    weightConfidence: 'Measured',
+    manufacturingEmissionsKgCO2ePerKg: 6.4,
+    lifecycleSource: 'ADEME Base Carbone & WEEE Life Cycle Study',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  table_fan: {
+    applianceId: 'table_fan',
+    referenceWeightKg: 2.5,
+    weightConfidence: 'Measured',
+    manufacturingEmissionsKgCO2ePerKg: 5.8,
+    lifecycleSource: 'ADEME Base Carbone',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  exhaust_fan: {
+    applianceId: 'exhaust_fan',
+    referenceWeightKg: 1.8,
+    weightConfidence: 'Measured',
+    manufacturingEmissionsKgCO2ePerKg: 5.5,
+    lifecycleSource: 'ADEME Base Carbone',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  room_heater: {
+    applianceId: 'room_heater',
+    referenceWeightKg: 4.2,
+    weightConfidence: 'Empirical Dataset',
+    manufacturingEmissionsKgCO2ePerKg: 7.2,
+    lifecycleSource: 'Fraunhofer IZM Electronics Eco-Profile',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  washing_machine: {
+    applianceId: 'washing_machine',
+    referenceWeightKg: 65.0,
+    weightConfidence: 'Manufacturer Spec',
+    manufacturingEmissionsKgCO2ePerKg: 8.2,
+    lifecycleSource: 'European Commission Ecodesign Preparatory Study ENER Lot 14',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  refrigerator: {
+    applianceId: 'refrigerator',
+    referenceWeightKg: 54.0,
+    weightConfidence: 'Manufacturer Spec',
+    manufacturingEmissionsKgCO2ePerKg: 9.1,
+    lifecycleSource: 'European Commission Preparatory Study ENER Lot 13',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  air_conditioner: {
+    applianceId: 'air_conditioner',
+    referenceWeightKg: 42.0,
+    weightConfidence: 'Manufacturer Spec',
+    manufacturingEmissionsKgCO2ePerKg: 11.4,
+    lifecycleSource: 'IPCC AR6 Working Group III / ASHRAE Standards',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  geyser: {
+    applianceId: 'geyser',
+    referenceWeightKg: 11.5,
+    weightConfidence: 'Measured',
+    manufacturingEmissionsKgCO2ePerKg: 7.8,
+    lifecycleSource: 'BEE India Domestic Water Heater LCA Standard',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  mixer_grinder: {
+    applianceId: 'mixer_grinder',
+    referenceWeightKg: 3.2,
+    weightConfidence: 'Measured',
+    manufacturingEmissionsKgCO2ePerKg: 6.8,
+    lifecycleSource: 'ADEME Small Household Equipment Dataset',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  microwave: {
+    applianceId: 'microwave',
+    referenceWeightKg: 13.8,
+    weightConfidence: 'Measured',
+    manufacturingEmissionsKgCO2ePerKg: 8.9,
+    lifecycleSource: 'University of Manchester Microwave LCA Study (Gallego-Schmid et al.)',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  induction_cooktop: {
+    applianceId: 'induction_cooktop',
+    referenceWeightKg: 2.8,
+    weightConfidence: 'Measured',
+    manufacturingEmissionsKgCO2ePerKg: 9.5,
+    lifecycleSource: 'Eco-costs Value Database',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  water_purifier: {
+    applianceId: 'water_purifier',
+    referenceWeightKg: 7.5,
+    weightConfidence: 'Empirical Dataset',
+    manufacturingEmissionsKgCO2ePerKg: 7.4,
+    lifecycleSource: 'Water Quality Association Carbon Assessment',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  laptop: {
+    applianceId: 'laptop',
+    referenceWeightKg: 2.1,
+    weightConfidence: 'Manufacturer Spec',
+    manufacturingEmissionsKgCO2ePerKg: 85.0,
+    lifecycleSource: 'Apple Environmental Reports / Dell Product Carbon Footprint',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  mobile_charger: {
+    applianceId: 'mobile_charger',
+    referenceWeightKg: 0.12,
+    weightConfidence: 'Measured',
+    manufacturingEmissionsKgCO2ePerKg: 14.2,
+    lifecycleSource: 'ADEME Charger Dataset',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  pc_monitor: {
+    applianceId: 'pc_monitor',
+    referenceWeightKg: 4.6,
+    weightConfidence: 'Manufacturer Spec',
+    manufacturingEmissionsKgCO2ePerKg: 38.0,
+    lifecycleSource: 'ENERGY STAR Display Unit Carbon Matrix',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+  extension_board: {
+    applianceId: 'extension_board',
+    referenceWeightKg: 0.65,
+    weightConfidence: 'Measured',
+    manufacturingEmissionsKgCO2ePerKg: 4.8,
+    lifecycleSource: 'ADEME Cabling & Power Strips Profile',
+    methodologyVersion: 'revive-lca-v2.1',
+  },
+};
+
+export function getApplianceEmissionsMeta(applianceId: string): ApplianceEmissionsMeta {
+  const meta = APPLIANCE_EMISSIONS_REFERENCE[applianceId];
+  if (meta) return meta;
+
+  return {
+    applianceId,
+    referenceWeightKg: 4.5,
+    weightConfidence: 'Empirical Dataset',
+    manufacturingEmissionsKgCO2ePerKg: 7.5,
+    lifecycleSource: 'Aggregated Global E-Waste Monitor Baseline',
+    methodologyVersion: 'revive-lca-v2.1',
+  };
+}
+
+export function isVerifiedCompletedRepair(t: RepairTicket): boolean {
+  if (t.providerReported || t.customerConfirmation?.providerReported) return false;
+  return (
+    t.status === 'completed' ||
+    t.status === 'customer_confirmed' ||
+    t.status === 'repaired' ||
+    t.status === 'closed'
+  );
+}
+
+/**
+ * Specification Section 15 impact calculator:
+ * Filters to verified completed repairs with disposal intent ('replace' or 'discard'),
+ * computing E-waste = sum(w_i), Savings = sum(R_i - C_i), CO2e avoided = sum(EF_i * yearsExtended / expectedLifespan).
+ */
+export function calculateSpecImpactMetrics(
+  tickets: RepairTicket[],
+  options: { requireExplicitDisposalIntent?: boolean; parts?: SparePart[] } = {}
+): {
+  repairsVerified: number;
+  providerReportedCount: number;
+  ewasteDivertedKg: number;
+  savingsINR: number;
+  co2eAvoidedKg: number;
+  partsReused: number;
+  medianDaysToCompletion: number;
+  unrepairableSharePct: number;
+  isEstimate: true;
+} {
+  const requireIntent = options.requireExplicitDisposalIntent ?? true;
+
+  const verifiedAll = tickets.filter(isVerifiedCompletedRepair);
+  const providerReportedCount = tickets.filter(
+    (t) => t.providerReported || t.customerConfirmation?.providerReported
+  ).length;
+
+  const eligibleV = verifiedAll.filter((t) => {
+    if (!requireIntent) return true;
+    // If ticket explicitly recorded disposalIntent, require 'replace' or 'discard'; if undefined on legacy seed without intent field, exclude when strict
+    return t.disposalIntent === 'replace' || t.disposalIntent === 'discard';
+  });
+
+  let ewaste = 0;
+  let savings = 0;
+  let co2e = 0;
+  let partsReused = 0;
+  const durationsDays: number[] = [];
+
+  for (const t of eligibleV) {
+    const meta = getApplianceEmissionsMeta(t.applianceId);
+    const app = getApplianceById(t.applianceId);
+    const expectedLifespan = app?.typicalLifespanYears || 8;
+    const yearsExtended = Math.max(
+      1,
+      Math.round(expectedLifespan * 0.4)
+    );
+    const embodiedEF = meta.referenceWeightKg * meta.manufacturingEmissionsKgCO2ePerKg;
+
+    const actualCost = t.completionDetails?.totalCost ?? t.estimatedCost ?? 0;
+    const replacementPrice = t.replacementCost || app?.symptoms[0]?.replacementCost || 0;
+
+    ewaste += meta.referenceWeightKg;
+    savings += Math.max(0, replacementPrice - actualCost);
+    co2e += embodiedEF * (yearsExtended / expectedLifespan);
+
+    if (t.matchedSparePart || t.reusedPartId || (t.completionDetails?.partsReplaced?.length || 0) > 0) {
+      partsReused += 1;
+    }
+
+    if (t.createdAt && t.completionDetails?.completedAt) {
+      const startMs = Date.parse(t.createdAt);
+      const endMs = Date.parse(t.completionDetails.completedAt);
+      if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs >= startMs) {
+        durationsDays.push(Math.max(0.2, (endMs - startMs) / (1000 * 60 * 60 * 24)));
+      }
+    }
+  }
+
+  // Also add collected parts from spare parts inventory if passed
+  if (options.parts) {
+    const collectedParts = options.parts.filter((p) => p.status === 'collected').length;
+    partsReused = Math.max(partsReused, collectedParts);
+  }
+
+  durationsDays.sort((a, b) => a - b);
+  const medianDaysToCompletion =
+    durationsDays.length > 0
+      ? Math.round(durationsDays[Math.floor(durationsDays.length / 2)] * 10) / 10
+      : 1.5;
+
+  const unrepairableCount = tickets.filter((t) => t.status === 'unrepairable').length;
+  const unrepairableSharePct =
+    tickets.length > 0 ? Math.round((unrepairableCount / tickets.length) * 1000) / 10 : 0;
+
+  return {
+    repairsVerified: eligibleV.length,
+    providerReportedCount,
+    ewasteDivertedKg: Math.round(ewaste * 10) / 10,
+    savingsINR: Math.round(savings),
+    co2eAvoidedKg: Math.round(co2e * 10) / 10,
+    partsReused,
+    medianDaysToCompletion,
+    unrepairableSharePct,
+    isEstimate: true,
+  };
+}
+
+export function calculateVerifiedEnvironmentalImpact(tickets: RepairTicket[]): {
+  verifiedCompletedCount: number;
+  completedRepairsCount: number;
+  totalWeightDivertedKg: number;
+  ewasteDivertedKg: number;
+  totalEmissionsSavedKgCO2e: number;
+  co2AbatedKg: number;
+  totalMoneySavedINR: number;
+  byCategory: Record<ApplianceCategory, { weightKg: number; count: number }>;
+} {
+  const completed = tickets.filter(
+    (t) =>
+      !t.providerReported &&
+      (t.status === 'repaired' ||
+        t.status === 'customer_confirmed' ||
+        t.status === 'completed' ||
+        t.status === 'closed') &&
+      (!t.disposalIntent || t.disposalIntent === 'replace' || t.disposalIntent === 'discard')
+  );
+
+  let totalWeight = 0;
+  let totalEmissions = 0;
+  let totalSavings = 0;
+
+  const byCategory: Record<ApplianceCategory, { weightKg: number; count: number }> = {
+    climate_airflow: { weightKg: 0, count: 0 },
+    large_appliances: { weightKg: 0, count: 0 },
+    kitchen_electronics: { weightKg: 0, count: 0 },
+    personal_it: { weightKg: 0, count: 0 },
+  };
+
+  for (const t of completed) {
+    const meta = getApplianceEmissionsMeta(t.applianceId);
+    totalWeight += meta.referenceWeightKg;
+    totalEmissions += meta.referenceWeightKg * meta.manufacturingEmissionsKgCO2ePerKg;
+    totalSavings += t.estimatedSavings || 0;
+
+    if (byCategory[t.category]) {
+      byCategory[t.category].weightKg += meta.referenceWeightKg;
+      byCategory[t.category].count += 1;
+    }
+  }
+
+  return {
+    verifiedCompletedCount: completed.length,
+    completedRepairsCount: completed.length,
+    totalWeightDivertedKg: Math.round(totalWeight * 10) / 10,
+    ewasteDivertedKg: Math.round(totalWeight * 10) / 10,
+    totalEmissionsSavedKgCO2e: Math.round(totalEmissions * 10) / 10,
+    co2AbatedKg: Math.round(totalEmissions * 10) / 10,
+    totalMoneySavedINR: totalSavings,
+    byCategory,
+  };
+}
+
+export function calculatePotentialEnvironmentalImpact(tickets: RepairTicket[]): {
+  pipelineCount: number;
+  totalTicketsCount: number;
+  potentialWeightDivertedKg: number;
+  potentialEwasteKg: number;
+  potentialEmissionsSavedKgCO2e: number;
+  potentialCo2Kg: number;
+  potentialMoneySavedINR: number;
+} {
+  let totalWeight = 0;
+  let totalEmissions = 0;
+  let totalSavings = 0;
+
+  for (const t of tickets) {
+    const meta = getApplianceEmissionsMeta(t.applianceId);
+    totalWeight += meta.referenceWeightKg;
+    totalEmissions += meta.referenceWeightKg * meta.manufacturingEmissionsKgCO2ePerKg;
+    totalSavings += t.estimatedSavings || 0;
+  }
+
+  const roundedWeight = Math.round(totalWeight * 10) / 10;
+  const roundedEmissions = Math.round(totalEmissions * 10) / 10;
+
+  return {
+    pipelineCount: tickets.length,
+    totalTicketsCount: tickets.length,
+    potentialWeightDivertedKg: roundedWeight,
+    potentialEwasteKg: roundedWeight,
+    potentialEmissionsSavedKgCO2e: roundedEmissions,
+    potentialCo2Kg: roundedEmissions,
+    potentialMoneySavedINR: totalSavings,
+  };
+}
+
+// ==========================================
+// 8. Cryptographic Repair Passport Integrity (SHA-256 + Deterministic Canonical Digest)
+// ==========================================
+
+export function generateCanonicalPassportString(payload: {
+  certificateCode?: string;
+  ticketNumber?: string;
+  ticketId?: string;
+  applianceName?: string;
+  repairDate?: string;
+  completedAt?: string;
+  faultDescription?: string;
+  workSummary?: string;
+  partsUsed?: string[];
+  totalCost?: number;
+  technicianName?: string;
+  previousRecordHash?: string;
+}): string {
+  const certCode = (payload.certificateCode || `CERT-${payload.ticketNumber || payload.ticketId || 'TKT'}`).trim();
+  const tktNum = (payload.ticketNumber || payload.ticketId || 'UNKNOWN').trim();
+  const appName = (payload.applianceName || 'APPLIANCE').trim();
+  const date = (payload.repairDate || payload.completedAt || new Date().toISOString()).trim();
+  const prevHash = (payload.previousRecordHash || 'GENESIS_RECORD_000').trim();
+  const parts = (payload.partsUsed || []).join(';');
+
+  return [
+    'REVIVE-PASSPORT-V2',
+    `CERT:${certCode}`,
+    `TICKET:${tktNum}`,
+    `APPLIANCE:${appName}`,
+    `DATE:${date}`,
+    `PARTS:${parts}`,
+    `PREV:${prevHash}`,
+  ].join('|');
+}
+
+/**
+ * Pure synchronous SHA-256 hex digest (FIPS 180-4) so canonical hashing works identically in Browser, Express, and Node test runner.
+ */
+export function computeSha256Hex(ascii: string): string {
+  function rightRotate(value: number, amount: number) {
+    return (value >>> amount) | (value << (32 - amount));
+  }
+  const mathPow = Math.pow;
+  const maxWord = mathPow(2, 32);
+  let result = '';
+  const words: number[] = [];
+  const asciiBitLength = ascii.length * 8;
+
+  const hash: number[] = [];
+  const k: number[] = [];
+  let primeCounter = 0;
+
+  const isComposite: Record<number, number> = {};
+  for (let candidate = 2; primeCounter < 64; candidate++) {
+    if (!isComposite[candidate]) {
+      for (let i = 0; i < 313; i += candidate) {
+        isComposite[i] = candidate;
+      }
+      hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+      k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+    }
+  }
+
+  let input = ascii + '\x80';
+  while ((input.length % 64) - 56) input += '\x00';
+  for (let i = 0; i < input.length; i++) {
+    const j = input.charCodeAt(i);
+    if (j >> 8) {
+      // encode UTF-8 fallback byte
+      words[i >> 2] |= (j & 0xff) << (((3 - i) % 4) * 8);
+    } else {
+      words[i >> 2] |= j << (((3 - i) % 4) * 8);
+    }
+  }
+  words[words.length] = (asciiBitLength / maxWord) | 0;
+  words[words.length] = asciiBitLength;
+
+  for (let j = 0; j < words.length; ) {
+    const w = words.slice(j, (j += 16));
+    const oldHash = hash.slice(0);
+    for (let i = 0; i < 64; i++) {
+      const w15 = w[i - 15],
+        w2 = w[i - 2];
+      const a = hash[0],
+        e = hash[4];
+      const temp1 =
+        hash[7] +
+        (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
+        ((e & hash[5]) ^ (~e & hash[6])) +
+        k[i] +
+        (w[i] =
+          i < 16
+            ? w[i]
+            : (w[i - 16] +
+                (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
+                w[i - 7] +
+                (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) |
+              0);
+      const temp2 =
+        (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
+        ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+
+      hash.unshift((temp1 + temp2) | 0);
+      hash[4] = (hash[4] + temp1) | 0;
+      hash.pop();
+    }
+    for (let i = 0; i < 8; i++) {
+      hash[i] = (hash[i] + oldHash[i]) | 0;
+    }
+  }
+
+  for (let i = 0; i < 8; i++) {
+    for (let j = 3; j + 1; j--) {
+      const b = (hash[i] >> (j * 8)) & 255;
+      result += (b < 16 ? '0' : '') + b.toString(16);
+    }
+  }
+  return result;
+}
+
+export function generateSimpleHash(input: string): string {
+  return computeSha256Hex(input);
+}
+
+export function verifyPassportRecordIntegrity(
+  payload: {
+    certificateCode?: string;
+    ticketNumber?: string;
+    ticketId?: string;
+    applianceName?: string;
+    repairDate?: string;
+    completedAt?: string;
+    faultDescription?: string;
+    workSummary?: string;
+    partsUsed?: string[];
+    totalCost?: number;
+    technicianName?: string;
+    previousRecordHash?: string;
+  },
+  claimedFingerprint: string
+): boolean {
+  if (!claimedFingerprint) return false;
+  const canonical = generateCanonicalPassportString(payload);
+  const expected = generateSimpleHash(canonical);
+  return claimedFingerprint === expected;
+}
+
+export function filterProvidersForMap(
+  technicians: Technician[],
+  origin: { lat: number; lng: number },
+  maxRadiusKm: number,
+  selectedTier: ProviderTier | 'all' = 'all',
+  selectedCategory: ApplianceCategory | 'all' = 'all'
+): Array<Technician & { distanceKm: number }> {
+  return technicians
+    .filter(
+      (t) =>
+        (t.verificationStatus ? t.verificationStatus === 'verified' : t.verified) &&
+        t.active !== false &&
+        !t.paused
+    )
+    .map((tech) => ({
+      ...tech,
+      distanceKm: computeHaversineKm(origin.lat, origin.lng, tech.lat, tech.lng),
+    }))
+    .filter((tech) => {
+      if (selectedTier !== 'all' && tech.tier !== selectedTier) return false;
+      if (selectedCategory !== 'all' && !tech.skills.includes(selectedCategory)) return false;
+      if (tech.distanceKm > maxRadiusKm) return false;
+      return true;
+    })
+    .sort((a, b) => a.distanceKm - b.distanceKm);
+}
+
+// ==========================================
+// 9. DIY Google Search Grounding Safety & Source Normalization
+// ==========================================
+
+const LETHAL_DIY_QUERY_KEYWORDS = [
+  'microwave',
+  'magnetron',
+  'high voltage capacitor',
+  'hv capacitor',
+  'hv transformer',
+  'microwave transformer',
+  'geyser',
+  'water heater immersion',
+  'immersion element',
+  'immersion rod',
+];
+
+export function checkDiyQuerySafety(
+  query: string,
+  applianceId?: string,
+  hardGatedList: string[] = DEFAULT_ADMIN_CONFIG.hardGatedAppliances
+): { blocked: boolean; reason?: string; matchedKeyword?: string } {
+  if (applianceId) {
+    const policy = evaluateSafetyPolicy(applianceId, undefined, hardGatedList);
+    if (policy.isLocked) {
+      return {
+        blocked: true,
+        reason: policy.warningMessage,
+        matchedKeyword: applianceId,
+      };
+    }
+  }
+
+  const normalized = (query || '').toLowerCase();
+  for (const term of hardGatedList) {
+    const lowerTerm = term.toLowerCase();
+    if (lowerTerm && normalized.includes(lowerTerm)) {
+      const policy = evaluateSafetyPolicy(lowerTerm, undefined, hardGatedList);
+      return {
+        blocked: true,
+        reason: policy.warningMessage,
+        matchedKeyword: term,
+      };
+    }
+  }
+
+  for (const keyword of LETHAL_DIY_QUERY_KEYWORDS) {
+    if (normalized.includes(keyword)) {
+      return {
+        blocked: true,
+        reason:
+          'CRITICAL LETHAL ELECTRICAL HAZARD: Microwave high-voltage circuits (>2,000V) and pressurized geyser immersion elements are hard-gated. DIY teardown instructions are blocked — book an Electrically Qualified Pro instead.',
+        matchedKeyword: keyword,
+      };
+    }
+  }
+
+  return { blocked: false };
+}
+
+export interface GroundedWebSource {
+  title: string;
+  url: string;
+  domain: string;
+}
+
+export function extractGroundingSources(groundingMetadata: any): {
+  sources: GroundedWebSource[];
+  searchQueries: string[];
+} {
+  const rawChunks = Array.isArray(groundingMetadata?.groundingChunks)
+    ? groundingMetadata.groundingChunks
+    : [];
+
+  const seenUrls = new Set<string>();
+  const sources: GroundedWebSource[] = [];
+
+  for (const chunk of rawChunks) {
+    const uri = chunk?.web?.uri;
+    if (typeof uri !== 'string' || !/^https?:\/\//i.test(uri)) continue;
+    if (seenUrls.has(uri)) continue;
+    seenUrls.add(uri);
+
+    let domain = '';
+    try {
+      domain = new URL(uri).hostname.replace(/^www\./, '');
+    } catch {
+      domain = '';
+    }
+
+    const title =
+      typeof chunk?.web?.title === 'string' && chunk.web.title.trim()
+        ? chunk.web.title.trim()
+        : domain || 'Web Source';
+
+    sources.push({ title, url: uri, domain });
+  }
+
+  const rawQueries: unknown[] = Array.isArray(groundingMetadata?.webSearchQueries)
+    ? groundingMetadata.webSearchQueries
+    : [];
+  const searchQueries: string[] = Array.from(
+    new Set(
+      rawQueries
+        .filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+        .map((q) => q.trim())
+    )
+  );
+
+  return { sources, searchQueries };
+}
+

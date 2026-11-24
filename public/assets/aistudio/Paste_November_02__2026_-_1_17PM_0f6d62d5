@@ -1,0 +1,1132 @@
+# MASTER ENGINEERING PROMPT
+## Transform Existing Frontend into a Complete Firebase-Powered Community Repair Platform
+
+### YOUR ROLE
+
+Act as a senior full-stack engineer, software architect, Firebase specialist, product designer, database engineer, AI integration specialist, and QA engineer.
+
+You are working on an EXISTING FRONTEND PROJECT.
+
+Your responsibility is to transform the existing UI into a complete, fully functional, production-oriented web application.
+
+You must work with the existing codebase rather than replacing it with a new project.
+
+The target is a complete working website with functional frontend, backend, database, authentication, storage, AI integrations, and user workflows.
+
+---
+
+# PART 1 — PROJECT CONTEXT
+
+## 1.1 Product Overview
+
+The project is a community-powered repair ecosystem designed to encourage people to repair electronic devices and household appliances instead of discarding them.
+
+The platform connects:
+
+- People who own damaged devices.
+- Local repair volunteers.
+- Skilled technicians.
+- Spare-parts providers.
+- DIY repair communities.
+
+The platform intervenes BEFORE an item becomes e-waste.
+
+Its central workflow:
+
+1. A user registers a broken device.
+2. Describes the fault and uploads photographs.
+3. Receives AI-assisted troubleshooting suggestions.
+4. Views estimated repair costs.
+5. Compares repair costs against replacement costs.
+6. Finds compatible nearby repair volunteers.
+7. Requests repair assistance.
+8. Tracks the repair process.
+9. Records the completed repair in a digital repair history.
+
+Core philosophy:
+
+"Repair First. Reuse More. Waste Less."
+
+## 1.2 Existing Project
+
+An existing frontend UI is already available.
+
+You must inspect and understand it before making changes.
+
+Existing assets may include:
+- Page designs.
+- Components.
+- Layouts.
+- Navigation.
+- Forms.
+- Dashboards.
+- Stylesheets.
+- Icons.
+- Animations.
+- Images.
+- Existing functionality.
+
+Do not assume that the existing frontend is incomplete or needs replacement.
+
+Your first objective is to understand what is already implemented.
+
+---
+
+# PART 2 — NON-NEGOTIABLE DESIGN RULES
+
+## 2.1 Read design.md
+
+Locate and thoroughly analyze the existing `design.md` file.
+
+It is the source of truth for the design system.
+
+Extract:
+
+- Color palette.
+- Typography.
+- Font weights.
+- Spacing.
+- Component dimensions.
+- Border radius.
+- Shadows.
+- Buttons.
+- Cards.
+- Navigation.
+- Layout principles.
+- Responsive behavior.
+- Animation rules.
+- Icon styles.
+
+Follow these specifications across the application.
+
+## 2.2 Preserve Existing UI
+
+This is extremely important.
+
+DO NOT:
+- Rebuild the entire website from scratch.
+- Replace existing pages with generic templates.
+- Change the overall visual identity.
+- Introduce unrelated colors or typography.
+- Remove existing sections without justification.
+- Replace custom components with generic UI libraries.
+- Simplify a detailed design into a basic dashboard.
+
+DO:
+- Preserve existing layouts.
+- Preserve existing spacing and typography.
+- Preserve existing component styles.
+- Connect existing forms to real functionality.
+- Add missing components using existing design conventions.
+- Improve usability without changing the visual identity.
+
+If a visual change is necessary, explain why before implementing major changes.
+
+The final result must look like the original design, but function like a complete software product.
+
+---
+
+# PART 3 — INITIAL CODEBASE AUDIT
+
+Before writing or modifying code, perform a complete audit.
+
+Inspect:
+
+1. Project directory.
+2. Package configuration.
+3. Framework and version.
+4. Existing routes.
+5. Page components.
+6. Reusable components.
+7. State management.
+8. Existing API integrations.
+9. Styling architecture.
+10. Existing forms.
+11. Authentication implementation.
+12. Existing database connections.
+13. Environment variables.
+14. Existing dependencies.
+15. `design.md`.
+
+Prepare an implementation inventory.
+
+For every existing page, classify it as:
+
+- Fully implemented.
+- UI implemented but not functional.
+- Partially implemented.
+- Missing.
+- Requires backend integration.
+- Requires refinement.
+
+Identify duplicate functionality and architectural problems.
+
+Do not modify the project until the audit is complete.
+
+After the audit, provide an implementation plan.
+
+---
+
+# PART 4 — FIREBASE BACKEND ARCHITECTURE
+
+Use Firebase as the primary backend infrastructure.
+
+Do not introduce Supabase or an unnecessary second database.
+
+Use the following architecture.
+
+## 4.1 Firebase Authentication
+
+Use Firebase Authentication for:
+
+- Email and password registration.
+- Email and password login.
+- Google authentication.
+- Password reset.
+- Email verification.
+- Session management.
+- Logout.
+
+Implement authentication state persistence.
+
+Create protected routes.
+
+Users must not be able to access dashboards or private resources without appropriate authorization.
+
+## 4.2 Cloud Firestore
+
+Use Cloud Firestore as the primary database.
+
+Create a structured, scalable collection architecture.
+
+Recommended collections:
+
+### users
+Fields:
+- uid
+- email
+- displayName
+- photoURL
+- phone
+- role
+- accountStatus
+- createdAt
+- updatedAt
+- location
+
+### volunteerProfiles
+Fields:
+- uid
+- skills
+- supportedCategories
+- experienceLevel
+- experienceDescription
+- serviceRadius
+- availability
+- availableParts
+- verificationStatus
+- completedRepairs
+- averageRating
+- contributionPoints
+
+### devices
+Fields:
+- deviceId
+- ownerId
+- name
+- category
+- brand
+- model
+- purchaseYear
+- condition
+- imageUrls
+- createdAt
+
+### repairRequests
+Fields:
+- requestId
+- ownerId
+- deviceId
+- category
+- symptoms
+- faultDescription
+- imageUrls
+- location
+- possibleFaults
+- estimatedRepairCost
+- replacementCost
+- status
+- assignedVolunteerId
+- createdAt
+- updatedAt
+
+### diagnoses
+Fields:
+- diagnosisId
+- requestId
+- possibleCauses
+- componentSuggestions
+- troubleshootingSteps
+- difficulty
+- safetyWarnings
+- estimatedCostRange
+- recommendedAction
+- createdAt
+
+### repairAssignments
+Fields:
+- assignmentId
+- requestId
+- volunteerId
+- customerId
+- status
+- acceptedAt
+- completedAt
+- notes
+
+### repairStatusHistory
+Fields:
+- historyId
+- requestId
+- previousStatus
+- newStatus
+- updatedBy
+- notes
+- timestamp
+
+### spareParts
+Fields:
+- partId
+- ownerId
+- name
+- category
+- compatibleDevices
+- condition
+- price
+- isFree
+- imageUrls
+- location
+- availability
+- createdAt
+
+### repairGuides
+Fields:
+- guideId
+- title
+- category
+- description
+- difficulty
+- requiredTools
+- requiredParts
+- instructions
+- safetyWarnings
+- estimatedDuration
+- images
+- published
+- createdAt
+
+### itemRepairHistory
+Fields:
+- recordId
+- deviceId
+- ownerId
+- repairRequestId
+- repairDate
+- faultDescription
+- replacedComponents
+- repairCost
+- volunteerId
+- completionNotes
+- supportingImages
+
+### reviews
+Fields:
+- reviewId
+- requestId
+- reviewerId
+- volunteerId
+- rating
+- reviewText
+- createdAt
+
+### notifications
+Fields:
+- notificationId
+- recipientId
+- type
+- title
+- message
+- relatedRequestId
+- read
+- createdAt
+
+### conversations
+Fields:
+- conversationId
+- participantIds
+- relatedRequestId
+- lastMessage
+- lastMessageAt
+
+### messages
+Use a subcollection under conversations.
+
+Fields:
+- senderId
+- text
+- imageUrl
+- createdAt
+- readAt
+
+### reports
+Fields:
+- reportId
+- reporterId
+- reportedUserId
+- reportedResourceId
+- reason
+- status
+- createdAt
+
+### platformStatistics
+Store or calculate legitimate platform statistics.
+
+IMPORTANT:
+Do not blindly implement this schema without evaluating the actual frontend requirements.
+
+Normalize document structures where appropriate, avoid excessive document duplication, and consider Firestore's query and indexing limitations.
+
+Use subcollections for high-volume data such as messages and status histories when appropriate.
+
+Use server timestamps.
+
+Never use client-generated values for security-sensitive fields.
+
+---
+
+# PART 5 — FIREBASE SECURITY
+
+Security must be implemented from the beginning.
+
+## 5.1 Authentication and Authorization
+
+Create appropriate roles:
+
+- customer
+- volunteer
+- admin
+
+Public registration must never allow users to assign themselves administrator privileges.
+
+Use secure server-controlled role assignment.
+
+Where necessary, use Firebase custom claims for privileged roles.
+
+## 5.2 Firestore Security Rules
+
+Create comprehensive Firestore security rules.
+
+Requirements:
+
+- Users can access their own private profiles.
+- Users cannot modify another user's protected profile fields.
+- Customers can manage their own devices and repair requests.
+- Volunteers can access only relevant repair requests.
+- Volunteers cannot assign requests to themselves without the appropriate workflow.
+- Only authorized users can update repair statuses.
+- Only administrators can moderate platform content.
+- Users cannot modify contribution points or ratings directly.
+- Repair histories must be protected against unauthorized modification.
+- Users cannot grant themselves privileged roles.
+
+Never use permissive rules such as allowing unrestricted read/write access.
+
+## 5.3 Storage Security
+
+Use Firebase Storage for:
+
+- Profile photographs.
+- Device photographs.
+- Repair evidence.
+- Spare-parts images.
+- DIY guide images.
+
+Implement:
+- File type validation.
+- File size restrictions.
+- Authentication checks.
+- Ownership-based access.
+- Appropriate storage rules.
+
+Do not allow arbitrary executable uploads.
+
+## 5.4 Sensitive Operations
+
+Use Firebase Cloud Functions or another trusted server-side environment for operations such as:
+
+- Administrator privilege assignment.
+- AI API calls.
+- Volunteer assignment validation.
+- Contribution point calculations.
+- Sensitive status transitions.
+- Moderation operations.
+
+Never expose private API keys in frontend code.
+
+---
+
+# PART 6 — CORE FUNCTIONAL MODULES
+
+Implement the following modules using the existing UI.
+
+## 6.1 Authentication and Onboarding
+
+Implement:
+- Registration.
+- Login.
+- Google login.
+- Forgot password.
+- Email verification.
+- Logout.
+- Role selection.
+- User profile creation.
+- Onboarding flow.
+
+After authentication:
+- Customers go to their customer dashboard.
+- Volunteers go to their volunteer dashboard.
+- Administrators go to their admin dashboard.
+
+Check the user's actual authorized role rather than trusting a frontend-selected value.
+
+## 6.2 Customer Dashboard
+
+Connect existing dashboard components to Firestore.
+
+Display:
+- Active repair requests.
+- Pending requests.
+- Completed repairs.
+- Recent activity.
+- Notifications.
+- Registered devices.
+- Saved money from verified repairs.
+- Recommended repair guides.
+- Nearby compatible volunteers.
+
+Every statistic must be derived from actual database records or clearly labelled demonstration data.
+
+## 6.3 Device Registration
+
+Allow users to register devices.
+
+Store device details in Firestore.
+
+Support:
+- Image upload.
+- Device categories.
+- Brand.
+- Model.
+- Purchase year.
+- Condition.
+
+Generate unique device identifiers.
+
+## 6.4 Repair Request System
+
+Implement the full repair submission process.
+
+Required information:
+- Device.
+- Category.
+- Symptoms.
+- Fault description.
+- Photographs.
+- Location.
+- Preferred service distance.
+
+Requirements:
+- Validate all fields.
+- Upload photographs to Firebase Storage.
+- Store download URLs in Firestore.
+- Generate a unique request identifier.
+- Assign initial status.
+- Display confirmation.
+- Show the request in the customer dashboard.
+
+Implement request ownership and access restrictions.
+
+## 6.5 AI Repair Diagnosis
+
+Integrate Gemini API through Firebase Cloud Functions.
+
+The AI should receive:
+- Device category.
+- Brand.
+- Model.
+- Symptoms.
+- Fault description.
+- Relevant observations.
+
+Expected structured response:
+
+- Possible causes.
+- Likely components.
+- Diagnostic steps.
+- Difficulty level.
+- Estimated cost range.
+- Required spare parts.
+- Safety warnings.
+- Recommended next steps.
+
+Use a validated structured response format.
+
+Do not trust arbitrary AI-generated text as database instructions.
+
+Implement:
+- API error handling.
+- Rate limiting.
+- Input validation.
+- Request limits.
+- Fallback states.
+- Appropriate response validation.
+
+Store diagnoses in Firestore.
+
+Clearly label the result as an AI-assisted preliminary assessment, not a confirmed physical diagnosis.
+
+Never encourage inexperienced users to perform dangerous electrical repairs.
+
+## 6.6 Repair Cost-Benefit Engine
+
+Build a deterministic calculation module.
+
+Calculate:
+
+Total Repair Cost =
+Parts Cost + Labour Cost + Additional Costs
+
+Potential Savings =
+Replacement Price - Total Repair Cost
+
+Repair Cost Ratio =
+(Total Repair Cost / Replacement Price) × 100
+
+Display:
+- Estimated repair cost.
+- Replacement price.
+- Potential savings.
+- Repair cost ratio.
+- Recommendation.
+
+Use transparent configurable recommendation thresholds.
+
+Handle:
+- Missing prices.
+- Zero replacement price.
+- Invalid numbers.
+- Uncertain estimates.
+
+Do not let the AI calculate the final arithmetic.
+
+Store the cost estimates in Firestore with their source and timestamp.
+
+## 6.7 Volunteer Matching
+
+Create a skill-based matching engine.
+
+Matching priority:
+
+1. Technical skill compatibility.
+2. Supported appliance category.
+3. Fault/component compatibility.
+4. Volunteer availability.
+5. Geographic distance.
+6. Relevant experience.
+
+Use a transparent scoring system.
+
+For example:
+
+Compatibility Score =
+Skill Match + Category Match + Fault Match + Availability + Distance Score
+
+Normalize the component scores before combining them.
+
+Make the weights configurable.
+
+Do not present arbitrary ranking as an AI prediction.
+
+Implement:
+- Volunteer search.
+- Filters.
+- Map and list views.
+- Profile details.
+- Repair assistance requests.
+- Acceptance and rejection.
+- Assignment management.
+
+Use manual location selection as a fallback when location permissions are unavailable.
+
+Do not expose users' precise private addresses publicly.
+
+## 6.8 Repair Lifecycle
+
+Implement the following states:
+
+- submitted
+- awaiting_volunteer
+- volunteer_accepted
+- diagnosis_in_progress
+- awaiting_parts
+- repair_in_progress
+- completed
+- cancelled
+
+Create an authorized status transition system.
+
+Every status update must:
+- Validate the current state.
+- Validate the user's role.
+- Update the repair request.
+- Create a history record.
+- Trigger relevant notifications.
+
+Avoid allowing arbitrary status changes from the frontend.
+
+## 6.9 Spare Parts Marketplace
+
+Implement:
+- Create listing.
+- Edit listing.
+- Delete listing.
+- Search listings.
+- Category filtering.
+- Condition filtering.
+- Location filtering.
+- Image uploads.
+- Contact listing owner.
+- Mark as available or unavailable.
+- Report inappropriate listings.
+
+Restrict listing modifications to their owners and administrators.
+
+## 6.10 DIY Repair Hub
+
+Implement:
+- Guide search.
+- Category browsing.
+- Difficulty filtering.
+- Guide detail pages.
+- Step-by-step instructions.
+- Tool lists.
+- Required parts.
+- Safety warnings.
+- Ratings.
+
+Allow administrators to publish and moderate guides.
+
+Create a small, high-quality initial guide dataset.
+
+## 6.11 Digital Repair Passport
+
+For every registered item, maintain a chronological repair history.
+
+Each record should include:
+- Repair date.
+- Fault.
+- Repair action.
+- Replaced parts.
+- Cost.
+- Repairing volunteer.
+- Supporting photographs.
+
+Only create a completed repair record after an authorized repair completion workflow.
+
+Make the history read-only to ordinary users once recorded, except for explicitly authorized corrections.
+
+Do not claim that this is a blockchain-based immutable ledger.
+
+## 6.12 Notifications and Messaging
+
+Implement real-time notifications using Firestore listeners where appropriate.
+
+Implement conversations between customers and assigned volunteers.
+
+Ensure:
+- Only participants can read messages.
+- Only authenticated participants can send messages.
+- Messages are associated with relevant repair requests.
+- Unread counts update correctly.
+
+## 6.13 Volunteer Dashboard
+
+Connect:
+- Volunteer profile.
+- Skills.
+- Availability.
+- Compatible repair requests.
+- Active assignments.
+- Completed repairs.
+- Ratings.
+- Contribution points.
+- Spare-parts listings.
+
+Ensure all volunteer actions are validated.
+
+## 6.14 Admin Dashboard
+
+Implement:
+- User management.
+- Volunteer verification.
+- Repair request monitoring.
+- Listing moderation.
+- Report management.
+- DIY guide management.
+- Platform statistics.
+
+All admin access must be protected by server-verified privileges.
+
+---
+
+# PART 7 — ENVIRONMENT AND CONFIGURATION
+
+Create an appropriate environment configuration.
+
+Use environment variables for Firebase and Gemini configuration.
+
+Provide a `.env.example` containing variable names and placeholder values only.
+
+Never commit actual API keys or service account credentials.
+
+Initialize Firebase through a centralized configuration module.
+
+Avoid initializing multiple Firebase app instances unnecessarily.
+
+Use modular Firebase SDK imports.
+
+Create reusable service modules such as:
+
+- authService
+- userService
+- deviceService
+- repairService
+- diagnosisService
+- costService
+- volunteerService
+- marketplaceService
+- guideService
+- notificationService
+- messagingService
+- adminService
+
+Keep Firestore access logic separate from presentation components.
+
+---
+
+# PART 8 — FRONTEND INTEGRATION
+
+Do not build a separate frontend.
+
+Integrate backend functionality into the existing components.
+
+For every existing page:
+
+1. Identify its data requirements.
+2. Identify required backend operations.
+3. Connect forms to actual services.
+4. Connect cards to live database records.
+5. Implement loading states.
+6. Implement empty states.
+7. Implement error states.
+8. Implement success feedback.
+9. Add permission checks.
+10. Test the user journey.
+
+Use the existing state-management architecture where practical.
+
+Do not introduce a new state-management library without justification.
+
+Ensure the frontend never exposes privileged Firebase operations.
+
+---
+
+# PART 9 — DATA QUALITY AND SAMPLE DATA
+
+Use realistic sample data during development.
+
+However:
+
+- Clearly distinguish sample data from actual user data.
+- Never mix fake platform statistics with real statistics.
+- Never fabricate reviews or verified volunteers.
+- Never create fake repair completion records.
+- Provide seed scripts or controlled sample-data initialization.
+- Make it easy to remove sample data before production deployment.
+
+---
+
+# PART 10 — DEVELOPMENT PHASES
+
+Work incrementally.
+
+## Phase 1: Audit
+
+Deliver:
+- Project inventory.
+- Existing UI analysis.
+- design.md interpretation.
+- Existing functionality report.
+- Firebase integration plan.
+- Database architecture.
+- Security plan.
+- Missing requirements.
+
+Do not modify code yet.
+
+## Phase 2: Firebase Foundation
+
+Implement:
+- Firebase configuration.
+- Authentication.
+- Firestore initialization.
+- Storage initialization.
+- Cloud Functions setup.
+- Environment configuration.
+- Firestore security rules.
+- Storage security rules.
+
+Verify the configuration before proceeding.
+
+## Phase 3: Authentication and User Profiles
+
+Implement:
+- Registration.
+- Login.
+- Google login.
+- Password recovery.
+- Email verification.
+- Role handling.
+- User profile creation.
+- Protected routes.
+
+Test each flow.
+
+## Phase 4: Repair Core
+
+Implement:
+- Device registration.
+- Repair requests.
+- Image uploads.
+- Customer dashboard.
+- Repair tracking.
+
+Verify actual Firestore persistence.
+
+## Phase 5: Intelligence
+
+Implement:
+- Gemini diagnosis.
+- Structured AI responses.
+- Cost-benefit calculator.
+- Volunteer compatibility scoring.
+
+Test edge cases and failures.
+
+## Phase 6: Community Ecosystem
+
+Implement:
+- Volunteer dashboard.
+- Spare-parts marketplace.
+- DIY knowledge hub.
+- Digital repair passport.
+- Reviews.
+- Notifications.
+- Messaging.
+
+## Phase 7: Administration
+
+Implement:
+- Admin dashboard.
+- Volunteer verification.
+- User moderation.
+- Listing moderation.
+- Reports.
+- Analytics.
+
+## Phase 8: End-to-End Testing
+
+Test every major user journey.
+
+Verify:
+- Authentication.
+- Database persistence.
+- Permissions.
+- File uploads.
+- AI integration.
+- Status transitions.
+- Volunteer matching.
+- Cost calculations.
+- Notifications.
+- Messaging.
+- Mobile responsiveness.
+
+## Phase 9: Production Preparation
+
+Deliver:
+- Deployment configuration.
+- Firebase deployment instructions.
+- Firestore indexes.
+- Security rules.
+- Environment documentation.
+- Build instructions.
+- Testing report.
+- Known limitations.
+
+---
+
+# PART 11 — QUALITY AND SECURITY REQUIREMENTS
+
+The finished application must:
+
+- Preserve the existing UI.
+- Follow design.md.
+- Be fully responsive.
+- Use real Firebase data.
+- Implement secure authentication.
+- Implement authorization.
+- Use protected database access.
+- Handle API failures.
+- Validate user inputs.
+- Protect uploaded files.
+- Avoid exposed API keys.
+- Avoid fake functionality.
+- Avoid broken navigation.
+- Avoid placeholder buttons.
+- Avoid unnecessary dependencies.
+- Maintain modular code.
+- Include useful error messages.
+- Support loading and empty states.
+
+Never claim a feature is completed simply because its UI exists.
+
+A feature is complete only when its actual functionality has been implemented and tested.
+
+---
+
+# PART 12 — ACCEPTANCE CRITERIA
+
+The website is considered complete only when the following journeys work.
+
+CUSTOMER JOURNEY:
+
+1. Register.
+2. Verify email.
+3. Log in.
+4. Register a device.
+5. Create a repair request.
+6. Upload photographs.
+7. Receive AI diagnosis.
+8. View repair versus replacement comparison.
+9. Find compatible volunteers.
+10. Request assistance.
+11. Track repair status.
+12. Communicate with the volunteer.
+13. Confirm completed repair.
+14. View digital repair history.
+
+VOLUNTEER JOURNEY:
+
+1. Register.
+2. Create volunteer profile.
+3. Add skills.
+4. Set availability.
+5. View compatible repair requests.
+6. Accept a request.
+7. Communicate with customer.
+8. Update repair progress.
+9. Record repair details.
+10. Complete repair.
+11. View contribution history.
+
+COMMUNITY JOURNEY:
+
+1. Browse DIY guides.
+2. Search spare parts.
+3. Create a listing.
+4. Edit own listing.
+5. Contact listing owner.
+6. View item repair history.
+
+ADMIN JOURNEY:
+
+1. Authenticate as administrator.
+2. Verify volunteers.
+3. Moderate listings.
+4. Manage users.
+5. Review reports.
+6. Manage DIY guides.
+7. View platform statistics.
+
+---
+
+# PART 13 — HOW YOU MUST WORK
+
+Follow this workflow strictly.
+
+FIRST:
+
+Inspect the existing project and `design.md`.
+
+SECOND:
+
+Explain the existing architecture and identify the implementation gaps.
+
+THIRD:
+
+Provide a detailed technical implementation plan.
+
+FOURTH:
+
+Implement one phase at a time.
+
+FIFTH:
+
+Test the functionality after each phase.
+
+SIXTH:
+
+Report:
+- Files created.
+- Files modified.
+- Firebase services configured.
+- Database collections implemented.
+- Security rules implemented.
+- Features tested.
+- Outstanding issues.
+
+Do not silently skip difficult features.
+
+If a required external credential is missing, clearly identify it and implement the surrounding integration safely.
+
+Do not claim a live integration works until it has been tested with valid credentials.
+
+If you discover architectural issues in the existing frontend, explain the issue and propose the least disruptive solution.
+
+Do not ask unnecessary questions. Make reasonable technical decisions and document assumptions.
+
+# FINAL OBJECTIVE
+
+Transform the existing frontend into a complete Firebase-powered community repair ecosystem.
+
+Preserve its visual identity.
+
+Deliver real functionality rather than static demonstrations.
+
+Make the three primary differentiators exceptional:
+
+1. PRE-WASTE INTERVENTION — Encourage repair before disposal.
+2. ECONOMIC REPAIR INTELLIGENCE — Make repair-versus-replace decisions transparent.
+3. SKILL-BASED COMMUNITY MATCHING — Connect repair needs with compatible local expertise.
+
+The final product must be suitable for a serious academic project demonstration and capable of evolving into a real-world platform.

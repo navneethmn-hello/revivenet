@@ -1,0 +1,483 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Publicly safe user profile and multi-role identity.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["customer", "volunteer", "independent_pro", "organisation", "admin"] },
+        "roles": { "type": "array" },
+        "activeRole": { "type": "string", "enum": ["customer", "volunteer", "independent_pro", "organisation", "admin"] },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended", "pending", "anonymized"] },
+        "locality": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 50 },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["uid", "role"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private PII and preferences accessible only by user or admin.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 128 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "location": { "type": "string", "maxLength": 200 },
+        "homeLat": { "type": "number" },
+        "homeLng": { "type": "number" },
+        "geohash": { "type": "string", "maxLength": 20 },
+        "notificationPrefs": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["email"]
+    },
+    "Provider": {
+      "title": "Provider",
+      "description": "Verified repair provider profile across volunteer, independent pro, and organisation tiers.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "businessName": { "type": "string", "maxLength": 150 },
+        "tier": { "type": "string", "enum": ["volunteer", "independent_pro", "repair_cafe"] },
+        "skills": { "type": "array" },
+        "supportedCategories": { "type": "array" },
+        "serviceRadiusKm": { "type": "number" },
+        "baseFee": { "type": "number" },
+        "availability": { "type": "string", "maxLength": 100 },
+        "verificationStatus": { "type": "string", "enum": ["pending", "verified", "rejected", "suspended", "unverified"] },
+        "verified": { "type": "boolean" },
+        "electricallyQualified": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "paused": { "type": "boolean" },
+        "completedRepairs": { "type": "number" },
+        "rating": { "type": "number" },
+        "reviewsCount": { "type": "number" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "geohash": { "type": "string", "maxLength": 20 },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["uid", "skills", "verificationStatus"]
+    },
+    "VolunteerProfile": {
+      "title": "VolunteerProfile",
+      "description": "Community volunteer and technician skill profile.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "businessName": { "type": "string", "maxLength": 150 },
+        "skills": { "type": "array" },
+        "supportedCategories": { "type": "array" },
+        "tier": { "type": "string", "enum": ["volunteer", "independent_pro", "repair_cafe"] },
+        "experienceLevel": { "type": "string", "maxLength": 50 },
+        "serviceRadiusKm": { "type": "number" },
+        "baseFee": { "type": "number" },
+        "availability": { "type": "string", "maxLength": 100 },
+        "verificationStatus": { "type": "string", "enum": ["verified", "pending", "rejected", "suspended", "unverified"] },
+        "verified": { "type": "boolean" },
+        "electricallyQualified": { "type": "boolean" },
+        "completedRepairs": { "type": "number" },
+        "averageRating": { "type": "number" },
+        "contributionPoints": { "type": "number" },
+        "address": { "type": "string", "maxLength": 200 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "geohash": { "type": "string", "maxLength": 20 },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["uid", "skills", "verificationStatus"]
+    },
+    "Device": {
+      "title": "Device",
+      "description": "User registered household appliance or device.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 50 },
+        "brand": { "type": "string", "maxLength": 100 },
+        "model": { "type": "string", "maxLength": 100 },
+        "purchaseYear": { "type": "number" },
+        "condition": { "type": "string", "maxLength": 50 },
+        "imageUrls": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["deviceId", "ownerId", "name", "category"]
+    },
+    "RepairRequest": {
+      "title": "RepairRequest",
+      "description": "Central triage repair ticket created by customer with redacted area location.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ticketNumber": { "type": "string", "maxLength": 50 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "consumerName": { "type": "string", "maxLength": 100 },
+        "applianceId": { "type": "string", "maxLength": 50 },
+        "applianceName": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 50 },
+        "brand": { "type": "string", "maxLength": 100 },
+        "model": { "type": "string", "maxLength": 100 },
+        "ageYears": { "type": "number" },
+        "symptomId": { "type": "string", "maxLength": 100 },
+        "symptomName": { "type": "string", "maxLength": 150 },
+        "faultDescription": { "type": "string", "maxLength": 1000 },
+        "likelyFault": { "type": "string", "maxLength": 200 },
+        "disposalIntent": { "type": "string", "enum": ["replace", "discard", "keep_as_is", "not_sure"] },
+        "photoUrls": { "type": "array" },
+        "locality": { "type": "string", "maxLength": 200 },
+        "roundedLat": { "type": "number" },
+        "roundedLng": { "type": "number" },
+        "geohash": { "type": "string", "maxLength": 20 },
+        "estimatedCost": { "type": "number" },
+        "replacementCost": { "type": "number" },
+        "estimatedSavings": { "type": "number" },
+        "costSnapshot": { "type": "object" },
+        "aiDiagnosis": { "type": "object" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "draft", "submitted", "offered", "accepted", "scheduled", "in_progress",
+            "awaiting_confirmation", "completed", "unrepairable", "disputed", "cancelled", "expired",
+            "triage", "awaiting_volunteer", "assigned", "in_repair", "awaiting_parts", "repaired", "customer_confirmed", "closed"
+          ]
+        },
+        "requestMode": { "type": "string", "enum": ["direct", "open_broadcast"] },
+        "urgency": { "type": "string", "maxLength": 50 },
+        "assignedTechId": { "type": "string", "maxLength": 128 },
+        "assignedTechName": { "type": "string", "maxLength": 100 },
+        "matchedSparePart": { "type": "object" },
+        "serviceNotes": { "type": "array" },
+        "qrCertificateCode": { "type": "string", "maxLength": 100 },
+        "auditFingerprint": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 50 },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["ownerId", "applianceName", "category", "status"]
+    },
+    "RepairPrivateLocation": {
+      "title": "RepairPrivateLocation",
+      "description": "Unredacted street address and phone revealed only after provider offer acceptance.",
+      "type": "object",
+      "properties": {
+        "exactAddress": { "type": "string", "maxLength": 300 },
+        "exactLat": { "type": "number" },
+        "exactLng": { "type": "number" },
+        "consumerPhone": { "type": "string", "maxLength": 30 },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["exactAddress"]
+    },
+    "RepairOffer": {
+      "title": "RepairOffer",
+      "description": "Provider offer submitted against an open repair request.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "repairRequestId": { "type": "string", "maxLength": 128 },
+        "providerId": { "type": "string", "maxLength": 128 },
+        "providerName": { "type": "string", "maxLength": 100 },
+        "providerTier": { "type": "string", "maxLength": 50 },
+        "pricingType": { "type": "string", "enum": ["free", "paid", "barter"] },
+        "priceEstimate": { "type": "number" },
+        "barterNote": { "type": "string", "maxLength": 300 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "withdrawn"] },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["repairRequestId", "providerId", "pricingType", "status"]
+    },
+    "RepairMessage": {
+      "title": "RepairMessage",
+      "description": "Message inside a repair request coordination thread.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 100 },
+        "senderRole": { "type": "string", "maxLength": 50 },
+        "text": { "type": "string", "maxLength": 1500 },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["senderId", "text"]
+    },
+    "Diagnosis": {
+      "title": "Diagnosis",
+      "description": "AI-assisted preliminary troubleshooting assessment.",
+      "type": "object",
+      "properties": {
+        "diagnosisId": { "type": "string", "maxLength": 128 },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "possibleCauses": { "type": "array" },
+        "componentSuggestions": { "type": "array" },
+        "safetyWarnings": { "type": "array" },
+        "diyAllowed": { "type": "boolean" },
+        "modelName": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["diagnosisId", "requestId"]
+    },
+    "SparePart": {
+      "title": "SparePart",
+      "description": "Salvaged or surplus spare component listed for community exchange.",
+      "type": "object",
+      "properties": {
+        "partId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "partName": { "type": "string", "maxLength": 150 },
+        "partCode": { "type": "string", "maxLength": 50 },
+        "category": { "type": "string", "maxLength": 50 },
+        "compatibleAppliances": { "type": "array" },
+        "condition": { "type": "string", "maxLength": 50 },
+        "price": { "type": "number" },
+        "isFree": { "type": "boolean" },
+        "sellerName": { "type": "string", "maxLength": 100 },
+        "sellerTier": { "type": "string", "maxLength": 50 },
+        "distanceKm": { "type": "number" },
+        "inStockCount": { "type": "number" },
+        "location": { "type": "string", "maxLength": 200 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "geohash": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["available", "reserved", "collected", "withdrawn"] },
+        "donorApproved": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["partId", "ownerId", "partName", "category", "price"]
+    },
+    "RepairGuide": {
+      "title": "RepairGuide",
+      "description": "Standardized DIY repair guide with safety advice.",
+      "type": "object",
+      "properties": {
+        "guideId": { "type": "string", "maxLength": 128 },
+        "applianceId": { "type": "string", "maxLength": 50 },
+        "applianceName": { "type": "string", "maxLength": 100 },
+        "title": { "type": "string", "maxLength": 150 },
+        "difficulty": { "type": "string", "maxLength": 50 },
+        "durationMinutes": { "type": "number" },
+        "dangerLevel": { "type": "string", "enum": ["safe", "moderate", "lethal_hazard"] },
+        "safetyAdvisory": { "type": "string", "maxLength": 500 },
+        "published": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["guideId", "title", "difficulty", "dangerLevel"]
+    },
+    "Passport": {
+      "title": "Passport",
+      "description": "Immutable SHA-256 verifiable Digital Service Passport.",
+      "type": "object",
+      "properties": {
+        "recordId": { "type": "string", "maxLength": 128 },
+        "repairRequestId": { "type": "string", "maxLength": 128 },
+        "ticketNumber": { "type": "string", "maxLength": 50 },
+        "applianceName": { "type": "string", "maxLength": 100 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "repairDate": { "type": "string", "maxLength": 50 },
+        "qrCertificateCode": { "type": "string", "maxLength": 100 },
+        "auditFingerprint": { "type": "string", "maxLength": 128 },
+        "verifiedByCustomer": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["recordId", "repairRequestId", "applianceName", "ownerId"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Verified repair review, rating, and qualitative tags.",
+      "type": "object",
+      "properties": {
+        "reviewId": { "type": "string", "maxLength": 128 },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "reviewerId": { "type": "string", "maxLength": 128 },
+        "volunteerId": { "type": "string", "maxLength": 128 },
+        "rating": { "type": "number" },
+        "tags": { "type": "array" },
+        "reviewText": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["reviewId", "requestId", "reviewerId", "volunteerId", "rating"]
+    },
+    "AuditEvent": {
+      "title": "AuditEvent",
+      "description": "Append-only operational audit event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 100 },
+        "targetCollection": { "type": "string", "maxLength": 100 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "timestamp": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["actorId", "action", "targetId", "timestamp"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Per-user in-app notification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 150 },
+        "body": { "type": "string", "maxLength": 500 },
+        "link": { "type": "string", "maxLength": 200 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["title", "body", "read", "createdAt"]
+    },
+    "ConductReport": {
+      "title": "ConductReport",
+      "description": "Moderation report filed against message, provider, or spare part.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "reporterId": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["message", "provider", "part", "request"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["open", "reviewed", "resolved", "dismissed"] },
+        "createdAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["reporterId", "targetType", "targetId", "reason", "status"]
+    },
+    "RepairSessionEvent": {
+      "title": "RepairSessionEvent",
+      "description": "Community repair cafe session posted by verified organisation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "organisationId": { "type": "string", "maxLength": 128 },
+        "organisationName": { "type": "string", "maxLength": 150 },
+        "title": { "type": "string", "maxLength": 150 },
+        "date": { "type": "string", "maxLength": 50 },
+        "locality": { "type": "string", "maxLength": 200 },
+        "categories": { "type": "array" },
+        "capacity": { "type": "number" },
+        "rsvpUserIds": { "type": "array" }
+      },
+      "required": ["organisationId", "title", "date"]
+    },
+    "PlatformConfig": {
+      "title": "PlatformConfig",
+      "description": "Admin-configurable triage thresholds, hard-gated appliances, and matching weights.",
+      "type": "object",
+      "properties": {
+        "repairWorthThreshold": { "type": "number" },
+        "replaceThreshold": { "type": "number" },
+        "hardGatedAppliances": { "type": "array" },
+        "defaultSearchRadiusKm": { "type": "number" },
+        "matchingWeights": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["repairWorthThreshold", "replaceThreshold", "hardGatedAppliances"]
+    },
+    "PlatformStatistic": {
+      "title": "PlatformStatistic",
+      "description": "Verified community repair platform statistics and impact metrics.",
+      "type": "object",
+      "properties": {
+        "statsId": { "type": "string", "maxLength": 50 },
+        "ewasteKgDiverted": { "type": "number" },
+        "replacementSavings": { "type": "number" },
+        "repairsCompleted": { "type": "number" },
+        "activeVolunteers": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 50 }
+      },
+      "required": ["statsId", "ewasteKgDiverted", "repairsCompleted"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profiles indexed by UID."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Private user PII and preferences."
+    },
+    "/providers/{providerId}": {
+      "schema": { "$ref": "#/entities/Provider" },
+      "description": "Verified provider directory profiles."
+    },
+    "/volunteerProfiles/{volunteerId}": {
+      "schema": { "$ref": "#/entities/VolunteerProfile" },
+      "description": "Technician and volunteer skill profiles."
+    },
+    "/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/Device" },
+      "description": "User registered electronics and household appliances."
+    },
+    "/repairRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/RepairRequest" },
+      "description": "Central repair requests and triage tickets."
+    },
+    "/repairRequests/{requestId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/RepairPrivateLocation" },
+      "description": "Exact location and consumer phone revealed after acceptance."
+    },
+    "/repairRequests/{requestId}/offers/{offerId}": {
+      "schema": { "$ref": "#/entities/RepairOffer" },
+      "description": "Provider offers on a repair request."
+    },
+    "/repairRequests/{requestId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/RepairMessage" },
+      "description": "Coordination thread messages on a repair request."
+    },
+    "/diagnoses/{diagnosisId}": {
+      "schema": { "$ref": "#/entities/Diagnosis" },
+      "description": "AI troubleshooting and diagnostic assessments."
+    },
+    "/spareParts/{partId}": {
+      "schema": { "$ref": "#/entities/SparePart" },
+      "description": "Salvaged and surplus spare parts catalog."
+    },
+    "/repairGuides/{guideId}": {
+      "schema": { "$ref": "#/entities/RepairGuide" },
+      "description": "Community DIY guides with safety advisories."
+    },
+    "/itemRepairHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/Passport" },
+      "description": "Immutable digital service history passports."
+    },
+    "/passports/{passportId}": {
+      "schema": { "$ref": "#/entities/Passport" },
+      "description": "Immutable SHA-256 verifiable digital service passports."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Verified repair reviews and ratings."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/AuditEvent" },
+      "description": "Append-only operational audit logs."
+    },
+    "/notifications/{userId}/items/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User notifications."
+    },
+    "/conductReports/{reportId}": {
+      "schema": { "$ref": "#/entities/ConductReport" },
+      "description": "Abuse and listing conduct reports."
+    },
+    "/repairSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/RepairSessionEvent" },
+      "description": "Organisation repair cafe events."
+    },
+    "/config/{configId}": {
+      "schema": { "$ref": "#/entities/PlatformConfig" },
+      "description": "Admin-configurable platform policy and weights."
+    },
+    "/platformStatistics/{statsId}": {
+      "schema": { "$ref": "#/entities/PlatformStatistic" },
+      "description": "Global impact and environmental metrics."
+    }
+  }
+}

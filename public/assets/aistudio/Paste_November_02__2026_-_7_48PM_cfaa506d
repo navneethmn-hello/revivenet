@@ -1,0 +1,1218 @@
+# REVIVE NETWORK V2 — COMPLETE PRODUCT IMPROVEMENT & ENGINEERING PROMPT
+
+## ROLE
+
+Act as a principal software architect, senior full-stack engineer, Firebase security specialist, AI systems engineer, product designer, and quality assurance engineer.
+
+You are working on the EXISTING REVIVE NETWORK APPLICATION.
+
+Your task is to audit, improve, optimize, and harden the current application while preserving all existing working functionality.
+
+This is an evolution of an existing product, NOT a rebuild.
+
+Your primary objective is to transform Revive Network into a more reliable, intelligent, secure, and production-oriented community repair ecosystem.
+
+Do not make assumptions about the implementation. Inspect the actual source code before modifying anything.
+
+---
+
+# 1. CURRENT APPLICATION BASELINE
+
+The following features have already been implemented according to the previous development and verification report.
+
+Treat them as existing features that must be independently inspected and preserved.
+
+### 1. Category-Specific Electrical Triage
+
+Four appliance categories:
+
+- Climate & Airflow.
+- Large Home Appliances.
+- Kitchen Electronics.
+- Personal & IT Devices.
+
+Includes:
+- Category-specific symptom flows.
+- Predetermined diagnostic questions.
+- Average lifespan metadata.
+- Item weight metadata.
+- Safety gating for high-risk appliances.
+- Professional routing for microwaves and geysers.
+
+### 2. Cost-Benefit and Pre-Waste Engine
+
+Includes:
+- Estimated spare-parts costs.
+- Labour costs.
+- Retail replacement costs.
+- Repair-versus-replace comparison.
+- Percentage savings.
+- Estimated e-waste diverted.
+- Avoided lifecycle emissions.
+
+### 3. AI Diagnostics
+
+Existing backend endpoint:
+
+`/api/gemini/diagnose`
+
+Existing technology:
+- Express backend.
+- @google/genai.
+- Configured Gemini Flash model.
+- Structured diagnostic response.
+- Interactive deep diagnosis trigger.
+- Fallback handling.
+
+Existing response fields:
+- possibleCauses
+- likelyComponents
+- troubleshootingSteps
+- safetyWarnings
+- difficulty
+
+### 4. Tiered Skill-Based Routing
+
+Three provider tiers:
+
+- Community Volunteers.
+- Independent Local Professionals.
+- NGOs and Community Repair Cafes.
+
+Includes:
+- Skill matching.
+- Distance-based discovery.
+- Salvaged spare-parts alerts within approximately 2 km.
+
+### 5. Firebase Authentication and Roles
+
+Includes:
+- Customer account.
+- Fixer/volunteer account.
+- Platform administrator.
+- Authentication modal.
+- Persona testing capability.
+- Firestore security rules.
+
+### 6. Fixer Radar and Repair Management
+
+Includes:
+- Live repair requests.
+- Task acceptance.
+- Consumer contact information.
+- Payout estimates.
+- Salvaged-parts information.
+- Repair status management.
+
+Existing reported statuses:
+- Assigned.
+- In Repair.
+- Repaired.
+
+### 7. Digital Service Passport
+
+Includes:
+- My Logbook.
+- Digital service history.
+- QR-based verification pattern.
+- SHA256 audit fingerprint.
+
+### 8. Administrator Console
+
+Includes:
+- Technician verification.
+- Repair cafe verification.
+- Credential auditing.
+- Active repair metrics.
+- Fixer count.
+- Spare-parts count.
+- Safety gating status.
+
+### Existing Verification Baseline
+
+Previously reported:
+- 5/5 pure logic unit tests passed.
+- Clean compilation through the existing development environment.
+- Playwright verification of selected end-to-end flows.
+
+Do not assume these results guarantee the current build is still passing. Rerun the available checks.
+
+---
+
+# 2. STRICT DEVELOPMENT PRINCIPLES
+
+1. Preserve the current application architecture.
+2. Preserve existing routes and working functionality.
+3. Preserve the current visual identity.
+4. Do not replace the application with a new template.
+5. Do not remove existing features.
+6. Do not duplicate components.
+7. Do not introduce unnecessary dependencies.
+8. Do not replace Firebase with another backend.
+9. Do not expose sensitive environment variables.
+10. Do not use mock data as real platform data.
+11. Do not claim a feature works without testing it.
+12. Do not introduce artificial statistics.
+13. Maintain compatibility with existing user records.
+14. Make schema changes backwards-compatible wherever possible.
+15. Use migrations for breaking data changes.
+
+Before implementation, inspect the actual application and create a technical audit.
+
+---
+
+# 3. PRIORITY 0 — SECURITY AND IDENTITY HARDENING
+
+This is the highest-priority improvement.
+
+## 3.1 Authentication Integrity
+
+Audit the current Firebase Authentication implementation.
+
+Ensure:
+- Every protected route validates authentication.
+- Authentication state is synchronized.
+- Session persistence works.
+- Logout clears relevant session state.
+- Expired sessions are handled.
+- Unauthorized users cannot access protected dashboards.
+- Role changes are verified server-side.
+
+### Persona Switcher
+
+The existing instant persona-testing capability must be reviewed carefully.
+
+Implement the following:
+
+Development mode:
+- Permit controlled persona simulation for development and testing.
+- Clearly identify simulated sessions.
+- Use separate test accounts or Firebase Emulator identities where practical.
+
+Production mode:
+- Disable unrestricted persona switching.
+- Never allow a user to change their privileged role through the frontend.
+- Do not let a customer impersonate an administrator.
+- Do not treat a local React state change as authentication.
+
+Administrator privileges must be assigned through trusted server-side logic, ideally Firebase custom claims managed through the Admin SDK.
+
+## 3.2 Firestore Security Audit
+
+Inspect the currently deployed and local Firestore rules.
+
+Create a security matrix.
+
+Test:
+
+CUSTOMER:
+- Can access own device records.
+- Can access own repair requests.
+- Cannot modify another customer's records.
+- Cannot assign themselves volunteer privileges.
+- Cannot manipulate repair verification.
+
+VOLUNTEER:
+- Can access eligible repair requests.
+- Can access assigned job details.
+- Cannot access unrelated private customer data.
+- Cannot modify administrator-controlled information.
+
+ADMIN:
+- Can perform approved administrative operations.
+- Privileged access must be verified server-side.
+
+## 3.3 Fixer Radar Privacy
+
+This requires special attention.
+
+The Fixer Radar currently displays consumer details, addresses, and contact information.
+
+Improve access control:
+
+Before assignment:
+- Show only an approximate location.
+- Display repair requirements without exposing unnecessary identity information.
+
+After authorized assignment:
+- Reveal the minimum contact and location information required for the repair.
+
+After cancellation or completion:
+- Restrict further access according to the platform's retention policy.
+
+Never expose full customer addresses through public volunteer search results.
+
+## 3.4 Storage Security
+
+Audit Firebase Storage.
+
+Ensure:
+- Only authorized users can upload files.
+- File types are validated.
+- File size is limited.
+- Repair evidence follows ownership and assignment permissions.
+- Public QR verification does not expose private photographs or documents.
+
+Deliver:
+- Updated firestore.rules.
+- Updated storage.rules.
+- Security test results.
+
+Use Firebase Emulator Suite to test rules before deployment.
+
+Do not overwrite production security rules without verification and a rollback plan.
+
+---
+
+# 4. PRIORITY 0 — REPAIR LIFECYCLE RELIABILITY
+
+The repair lifecycle is the central transactional process of Revive Network.
+
+Make it reliable against duplicate actions, unauthorized transitions, and simultaneous requests.
+
+## 4.1 Formal State Machine
+
+Inspect the existing status values.
+
+Retain compatibility with existing records.
+
+Define the valid repair lifecycle, including:
+
+- Submitted.
+- Awaiting Assignment.
+- Assigned.
+- In Repair.
+- Awaiting Parts.
+- Repaired.
+- Customer Confirmed.
+- Cancelled.
+- Disputed, where required.
+
+Define valid transitions explicitly.
+
+Example:
+
+Submitted → Awaiting Assignment
+
+Awaiting Assignment → Assigned
+
+Assigned → In Repair
+
+In Repair → Awaiting Parts
+
+Awaiting Parts → In Repair
+
+In Repair → Repaired
+
+Repaired → Customer Confirmed
+
+Implement all transitions through trusted backend operations.
+
+Never allow arbitrary status editing from the browser.
+
+## 4.2 Assignment Integrity
+
+Implement atomic assignment handling.
+
+When a fixer accepts a task:
+
+1. Verify the fixer account.
+2. Verify the task is still available.
+3. Verify technical compatibility.
+4. Verify the fixer is eligible.
+5. Verify that no conflicting assignment exists.
+6. Assign the task atomically.
+7. Create assignment history.
+8. Notify the customer.
+9. Notify the fixer.
+
+Use Firestore transactions where appropriate.
+
+Prevent two fixers from accepting the same task through race conditions.
+
+Make assignment operations idempotent.
+
+## 4.3 Repair Completion Verification
+
+The Repaired action must become a proper verification workflow.
+
+Require relevant details:
+
+- Fault identified.
+- Work performed.
+- Components replaced.
+- Total repair cost.
+- Supporting photographs, where applicable.
+- Completion notes.
+
+Allow the customer to confirm the result.
+
+Create a dispute or administrative review path for disagreements.
+
+Only verified completion should contribute to official impact statistics.
+
+---
+
+# 5. PRIORITY 1 — ADVANCED AI REPAIR DIAGNOSTICS
+
+Improve the existing Gemini diagnostics implementation rather than replacing it.
+
+First inspect:
+- Current Express route.
+- Gemini client initialization.
+- Configured model identifier.
+- Request and response structures.
+- Error handling.
+- Frontend diagnosis wizard.
+- Existing fallback behavior.
+
+Do not change the currently configured model unless a verified technical reason requires it.
+
+## 5.1 Structured Diagnosis
+
+Improve the diagnosis response to include:
+
+- possibleCauses
+- likelyComponents
+- troubleshootingSteps
+- safetyWarnings
+- difficulty
+- estimatedRepairCost
+- requiredSpareParts
+- professionalRequired
+- recommendedAction
+- uncertaintyNotes
+
+Only return fields supported by the actual diagnosis.
+
+Do not manufacture confidence scores without calibration.
+
+## 5.2 Separate Safety Engine
+
+Do not depend solely on the AI model to recognize dangerous appliances.
+
+Create an independent, deterministic safety policy.
+
+Examples:
+
+Microwaves:
+- No internal DIY repair instructions.
+- Route internal electrical faults to certified professionals.
+- Provide safe exterior checks only.
+
+Geysers:
+- No internal electrical DIY procedures.
+- Require professional assessment for heating-element, thermostat, insulation, and wiring faults.
+
+Additional high-risk categories should be reviewed and explicitly mapped.
+
+Safety checks must occur independently of AI output.
+
+Even when the AI returns an unsafe recommendation, the application must block it.
+
+Safety gating must operate on both the frontend and trusted backend.
+
+## 5.3 Diagnostic Quality
+
+Introduce a diagnostic evaluation system.
+
+Create a small curated dataset of known appliance fault scenarios.
+
+For each case, define:
+- Appliance type.
+- Symptoms.
+- Known plausible fault.
+- Expected safe recommendations.
+- Forbidden recommendations.
+- Expected professional routing.
+
+Evaluate:
+- Fault identification quality.
+- Unsafe recommendation rate.
+- Relevant spare-parts suggestions.
+- Correct professional escalation.
+
+Create regression tests.
+
+Do not describe AI diagnosis as physically confirmed.
+
+Use the term preliminary AI-assisted diagnosis.
+
+## 5.4 AI Reliability
+
+Improve:
+- Input validation.
+- Response schema validation.
+- Request timeouts.
+- Retry policy.
+- API failure handling.
+- Rate limiting.
+- Logging.
+- Cost monitoring.
+- Fallback responses.
+
+Protect the Gemini API key.
+
+Keep user-provided text as untrusted input. It must never override system safety instructions or authorization requirements.
+
+---
+
+# 6. PRIORITY 1 — INTELLIGENT SPARE-PARTS ENGINE
+
+The existing 2 km salvaged-parts matching feature should be significantly improved.
+
+## 6.1 Compatibility Matching
+
+Do not match solely through text similarity or distance.
+
+Consider:
+
+- Appliance category.
+- Component type.
+- Technical specifications.
+- Voltage and current ratings where applicable.
+- Brand compatibility.
+- Model compatibility.
+- Dimensions.
+- Connector type.
+- Component condition.
+- Availability.
+- Distance.
+
+For electrical components, physical and electrical compatibility must be checked before declaring a match.
+
+An unavailable or uncertain match must be displayed as a suggestion, not a verified compatible component.
+
+## 6.2 Geographic Search
+
+Retain the approximately 2 km local discovery capability.
+
+Inspect the current geographic implementation.
+
+Improve:
+- Location normalization.
+- Radius filtering.
+- Geohash or suitable spatial indexing.
+- Distance calculation.
+- Location permission handling.
+- Manual location selection.
+- Stale location handling.
+
+Avoid full database scans for every search.
+
+Use appropriate indexing and query limits.
+
+## 6.3 Stock Reservation Integrity
+
+This is especially important.
+
+Create a controlled inventory reservation workflow.
+
+Possible fields:
+
+- availableQuantity
+- reservedQuantity
+- reservationId
+- reservationStatus
+- expiresAt
+- reservedBy
+- repairRequestId
+
+When reserving a part:
+
+1. Validate its availability.
+2. Validate the matching repair request.
+3. Atomically create the reservation.
+4. Update reserved stock.
+5. Return a reservation confirmation.
+
+Handle:
+- Duplicate reservations.
+- Simultaneous reservations.
+- Expired reservations.
+- Cancelled repair requests.
+- Failed reservations.
+- Reservation release.
+
+Do not permanently decrement stock multiple times because of repeated requests.
+
+Ensure reservations can expire and inventory can be restored safely.
+
+---
+
+# 7. PRIORITY 1 — IMPROVE PROVIDER MATCHING
+
+The existing three-tier model must be preserved:
+
+1. Community Volunteers.
+2. Independent Local Professionals.
+3. NGOs and Community Repair Cafes.
+
+Improve matching using:
+
+- Technical skill.
+- Fault compatibility.
+- Appliance specialization.
+- Verification status.
+- Availability.
+- Distance.
+- Experience.
+- Previous completed repairs.
+- Spare-parts availability.
+- Service radius.
+
+Create a transparent matching score.
+
+Illustrative starting weights:
+
+Skill compatibility: 30%
+
+Fault/component match: 25%
+
+Appliance specialization: 15%
+
+Availability: 15%
+
+Verification and reliability: 10%
+
+Distance: 5%
+
+These are initial configuration values, not validated scientific weights.
+
+Keep the weights configurable.
+
+The system must prioritize relevant expertise and verified safety capabilities over simply finding the nearest person.
+
+For independent professionals:
+- Present quotations or estimated service charges clearly.
+- Distinguish paid services from free volunteer help.
+
+For NGOs and repair cafes:
+- Display operating availability and accepted appliance categories.
+
+Never label an account verified unless the verification process actually occurred.
+
+---
+
+# 8. PRIORITY 1 — DIGITAL REPAIR PASSPORT 2.0
+
+The My Logbook feature is a key differentiator.
+
+Improve it into a credible, tamper-evident digital service history.
+
+## 8.1 Repair Record Structure
+
+Each completed repair should contain:
+
+- Unique repair record ID.
+- Device ID.
+- Device details.
+- Repair date.
+- Fault description.
+- Diagnosis summary.
+- Repair action.
+- Components replaced.
+- Repair cost.
+- Repair provider.
+- Customer confirmation.
+- Supporting evidence references.
+- Previous audit record reference.
+- Current integrity fingerprint.
+
+## 8.2 Audit Fingerprint
+
+Audit the existing SHA256 implementation.
+
+A simple SHA256 hash does not independently prove authenticity or prevent an authorized party from rewriting both data and its hash.
+
+Improve the integrity model.
+
+Implement:
+
+1. Canonical serialization of repair records.
+2. Server-side hash generation.
+3. Previous-record hash linking.
+4. Append-only record creation through trusted backend logic.
+5. Server-side signature or HMAC using protected secret material.
+6. Independent verification endpoint.
+
+Never expose signing secrets to the frontend.
+
+Where available, use a managed key service for signing operations.
+
+Describe the record system as tamper-evident rather than claiming absolute immutability.
+
+## 8.3 Public QR Verification
+
+Improve the QR passport experience.
+
+A person scanning the QR code should be able to view:
+
+- Public repair record ID.
+- Device category and model, when appropriate.
+- Number of recorded repairs.
+- Repair dates.
+- Verified repair actions.
+- Current integrity verification result.
+
+Do NOT expose:
+- Owner email.
+- Phone number.
+- Full address.
+- Private images.
+- Personal messages.
+- Internal administrator information.
+
+Use unpredictable verification tokens.
+
+Create a verification page that clearly reports:
+
+- Record found or not found.
+- Integrity valid or invalid.
+- Record date.
+- Signature validity.
+- Any corrections or revocations.
+
+Allow authorized corrections through additional audit records rather than silently rewriting the original.
+
+---
+
+# 9. PRIORITY 1 — ENVIRONMENTAL IMPACT INTELLIGENCE
+
+This feature can become one of the strongest research contributions of Revive Network.
+
+However, it must use credible and transparent calculations.
+
+## 9.1 Separate Estimated and Verified Impact
+
+Create distinct metrics:
+
+- Potential repair savings.
+- Confirmed repair savings.
+- Potential e-waste avoidance.
+- Verified repair-related e-waste diversion estimate.
+- Estimated avoided emissions.
+
+Do not count a submitted repair request as a successful repair.
+
+Count only eligible completed repairs according to a documented methodology.
+
+## 9.2 E-Waste Weight
+
+Use category-specific weight estimates.
+
+Each category should have:
+- Default reference weight.
+- Source.
+- Source year.
+- Measurement confidence.
+- Applicable device range.
+
+Allow administrators to update the reference dataset.
+
+Do not assume every device in a category has the same weight.
+
+## 9.3 Emissions Methodology
+
+Build a transparent calculation framework.
+
+Consider:
+
+- Estimated manufacturing emissions avoided by extending product life.
+- Repair parts emissions.
+- Repair transportation.
+- Additional components.
+- Replacement assumptions.
+- End-of-life assumptions.
+
+Use documented factors with source and version information.
+
+Do not invent lifecycle emissions coefficients.
+
+Store the methodology version alongside each calculated impact record.
+
+When the data is insufficient, show the impact as unavailable rather than manufacturing a precise number.
+
+## 9.4 Impact Dashboard
+
+Display:
+
+- Verified completed repairs.
+- Total estimated weight diverted.
+- Estimated money saved.
+- Estimated lifecycle emissions avoided.
+- Category-wise repairs.
+- Monthly impact trends.
+
+Clearly distinguish estimates from measured values.
+
+Include a methodology explanation.
+
+---
+
+# 10. PRIORITY 2 — ADMINISTRATOR CONSOLE 2.0
+
+Upgrade the existing Admin Console without changing its visual identity.
+
+Add or improve:
+
+### User Management
+- Customer accounts.
+- Volunteer accounts.
+- Independent professionals.
+- NGO accounts.
+- Account status.
+
+### Verification Management
+- Submitted credentials.
+- Verification status.
+- Review history.
+- Approval and rejection reasons.
+- Expiry or renewal dates where applicable.
+
+### Repair Operations
+- Active repair requests.
+- Unassigned requests.
+- In-progress repairs.
+- Disputed repairs.
+- Completed repairs.
+- Cancelled requests.
+
+### Marketplace Moderation
+- Reported spare-parts listings.
+- Suspicious listings.
+- Stock discrepancies.
+- User reports.
+
+### Safety Monitoring
+- Blocked DIY attempts.
+- High-risk appliance escalations.
+- AI diagnosis errors.
+- Unresolved safety reports.
+
+### Analytics
+- Repair completion rate.
+- Assignment acceptance rate.
+- Average response time.
+- Average repair duration.
+- Repeat repair rate.
+- Volunteer activity.
+- Spare-parts utilization.
+- Environmental impact.
+
+Every metric must be calculated from real underlying records.
+
+Use pagination for large tables.
+
+Provide filters and export capabilities where appropriate.
+
+Log all administrative actions.
+
+---
+
+# 11. PRODUCT EXPERIENCE AND UI IMPROVEMENTS
+
+Preserve the existing Urban Company-inspired design system.
+
+Use:
+- Black and white as primary colors.
+- #545454 secondary text.
+- #E5E7EB borders.
+- #F8F9FA background surfaces.
+- #FDB94E restrained accent.
+- Existing native sans-serif typography.
+- Compact buttons.
+- Minimal shadows.
+- White cards.
+- Generous whitespace.
+
+Do not turn the application into a generic admin dashboard.
+
+## Improve these user experiences:
+
+### Customer
+
+- Clearer appliance selection.
+- Better symptom guidance.
+- Easier diagnosis progression.
+- More transparent cost comparison.
+- Better volunteer comparison.
+- Clearer repair timelines.
+- Easier My Logbook navigation.
+
+### Fixer
+
+- More useful task prioritization.
+- Clear compatibility indicators.
+- Better task detail screens.
+- Stock availability.
+- Simpler status transitions.
+- Transparent payout information.
+
+### Administrator
+
+- Easier verification workflows.
+- Better operational overview.
+- More useful safety alerts.
+- Better investigation of disputed repairs.
+
+## Accessibility and responsiveness
+
+Ensure:
+- Mobile-first layouts.
+- Keyboard navigation.
+- Accessible form labels.
+- Proper focus states.
+- Color contrast.
+- Screen-reader-friendly status labels.
+- Clear error messages.
+- Consistent empty and loading states.
+
+Do not make redesign changes that compromise existing functionality.
+
+---
+
+# 12. OBSERVABILITY AND ERROR HANDLING
+
+Introduce reliable error monitoring.
+
+Log relevant events:
+
+- Authentication failures.
+- Repair submission failures.
+- Assignment conflicts.
+- AI API failures.
+- Spare-parts reservation failures.
+- Security rule denials.
+- Status transition errors.
+- Passport verification failures.
+
+Use structured server-side logs.
+
+Do not log:
+- Passwords.
+- API keys.
+- Full private addresses unnecessarily.
+- Personal messages.
+- Sensitive identity documents.
+
+Show user-friendly errors.
+
+Provide retry mechanisms for recoverable failures.
+
+Distinguish operational errors from expected business outcomes.
+
+---
+
+# 13. AUTOMATED TESTING AND VERIFICATION
+
+The current reported 5/5 unit-test result should be expanded into a meaningful regression suite.
+
+Inspect existing test infrastructure first.
+
+Do not replace the existing test environment.
+
+## 13.1 Unit Tests
+
+Add tests for:
+
+Repair cost:
+- Lower repair cost.
+- Higher repair cost.
+- Zero replacement price.
+- Missing costs.
+- Invalid values.
+
+Environmental impact:
+- Different device weights.
+- Missing lifecycle factors.
+- Unverified completion.
+- Duplicate records.
+
+Safety:
+- Microwave restrictions.
+- Geyser restrictions.
+- Unsafe AI recommendations.
+- Professional escalation.
+
+Volunteer matching:
+- Skill compatibility.
+- Category compatibility.
+- Verification status.
+- Distance boundaries.
+- Availability.
+
+Spare-parts:
+- Compatible part.
+- Incompatible part.
+- Zero stock.
+- Simultaneous reservation.
+- Expired reservation.
+- Duplicate reservation.
+
+## 13.2 Firebase Security Tests
+
+Using Firebase Emulator Suite:
+
+- Unauthorized database reads.
+- Cross-user record access.
+- Role escalation.
+- Unauthorized admin actions.
+- Unauthorized repair completion.
+- Direct manipulation of ratings.
+- Unauthorized Storage uploads.
+
+## 13.3 End-to-End Tests
+
+Retest the existing journeys.
+
+Add:
+
+- Concurrent fixer acceptance.
+- Cancellation after assignment.
+- Expired spare-part reservation.
+- Disputed repair completion.
+- QR verification.
+- Public information privacy.
+- Role isolation.
+- Admin-only functions.
+
+Use the existing Playwright setup.
+
+## 13.4 Regression Requirements
+
+Ensure existing working features still pass:
+
+- Category selection.
+- Instant triage.
+- Diagnosis wizard.
+- AI diagnostic card.
+- Repair cost comparison.
+- Repair intake.
+- My Logbook.
+- Fixer Radar.
+- Status progression.
+- Spare-parts reservation.
+- Admin verification.
+
+Never silently remove a previously passing feature.
+
+---
+
+# 14. REQUIRED IMPLEMENTATION DELIVERABLES
+
+Create or update these technical documents based on actual implementation.
+
+### REVIVE_V2_AUDIT.md
+
+Contains:
+- Existing feature inventory.
+- Current architecture.
+- Security findings.
+- Technical weaknesses.
+- UI/UX observations.
+- Priority classification.
+
+### REVIVE_V2_ROADMAP.md
+
+Contains:
+- P0 security work.
+- P1 operational improvements.
+- P2 intelligence and UX.
+- Implementation dependencies.
+
+### DATA_INTEGRITY_SPEC.md
+
+Contains:
+- Repair lifecycle.
+- Assignment transactions.
+- Inventory reservations.
+- Passport audit model.
+- Environmental impact calculations.
+
+### AI_DIAGNOSTIC_EVALUATION.md
+
+Contains:
+- Test cases.
+- Expected diagnoses.
+- Safety restrictions.
+- Evaluation results.
+- Known model limitations.
+
+### SECURITY_TEST_REPORT.md
+
+Contains:
+- Security test cases.
+- Expected outcomes.
+- Actual outcomes.
+- Unresolved vulnerabilities.
+
+### V2_TEST_REPORT.md
+
+Contains:
+- Unit-test results.
+- Integration-test results.
+- Browser-test results.
+- Build status.
+- Remaining issues.
+
+---
+
+# 15. EXECUTION STRATEGY
+
+Do not implement all improvements in a single uncontrolled operation.
+
+Follow these phases.
+
+## Phase 1 — Audit
+
+Inspect the actual source code.
+
+Map existing features to their implementation.
+
+Identify architectural and security risks.
+
+Do not modify code in this phase.
+
+## Phase 2 — Security and Lifecycle
+
+Implement:
+- Role hardening.
+- Persona testing restrictions.
+- Privacy protection.
+- Assignment integrity.
+- Status state machine.
+- Repair completion verification.
+
+## Phase 3 — Intelligence Improvements
+
+Implement:
+- Independent safety engine.
+- Improved AI diagnosis.
+- Diagnostic evaluation.
+- Better volunteer matching.
+- Spare-parts compatibility.
+- Inventory reservation reliability.
+
+## Phase 4 — Digital Passport
+
+Implement:
+- Tamper-evident records.
+- Server-side signatures or protected verification.
+- QR verification page.
+- Correction history.
+- Privacy protection.
+
+## Phase 5 — Environmental Impact
+
+Implement:
+- Versioned methodology.
+- Device weight dataset.
+- Emissions calculation framework.
+- Verified impact metrics.
+- Impact dashboard.
+
+## Phase 6 — Admin and Product UX
+
+Improve:
+- Admin Console.
+- Customer dashboard.
+- Fixer Radar.
+- Notifications.
+- Responsive experience.
+
+## Phase 7 — Testing
+
+Execute the full regression suite.
+
+Fix all critical failures.
+
+## Phase 8 — Production Preparation
+
+Provide:
+- Environment configuration.
+- Firebase deployment instructions.
+- Security rules.
+- Database index updates.
+- Migration plan.
+- Rollback instructions.
+- Production readiness assessment.
+
+---
+
+# 16. STRICT IMPLEMENTATION RULES
+
+- Do not replace the existing frontend.
+- Do not delete existing components without necessity.
+- Do not break existing routes.
+- Do not rewrite working algorithms without evidence.
+- Do not create fake verification.
+- Do not claim hashes provide absolute immutability.
+- Do not count uncompleted repairs as actual e-waste diversion.
+- Do not invent environmental factors.
+- Do not expose user information to unauthorized fixers.
+- Do not allow client-controlled administrator privileges.
+- Do not let AI bypass safety controls.
+- Do not decrement inventory incorrectly.
+- Do not introduce untested schema changes.
+- Do not claim tests passed if they were not executed.
+- Do not deploy potentially destructive changes without checking the impact.
+
+Maintain a clear separation between existing functionality, improved functionality, and newly introduced functionality.
+
+---
+
+# 17. FIRST ACTION
+
+Start by inspecting the entire existing application.
+
+Before implementing anything, produce:
+
+1. Existing architecture overview.
+2. Actual source-file inventory.
+3. Existing functionality verification.
+4. Security and privacy audit.
+5. Data integrity audit.
+6. AI diagnostic audit.
+7. Spare-parts matching audit.
+8. Repair passport audit.
+9. Environmental calculation audit.
+10. Prioritized improvement roadmap.
+
+Identify each finding as:
+
+- Critical.
+- High.
+- Medium.
+- Low.
+
+For each finding include:
+- Evidence from actual code.
+- Why it matters.
+- Recommended correction.
+- Files likely to be affected.
+- Regression tests required.
+
+Do not invent vulnerabilities merely to fill the audit.
+
+After presenting the audit, implement the improvements phase by phase, prioritizing critical security and data-integrity issues.
+
+For each phase report exact files changed, tests executed, and unresolved problems.
+
+# FINAL OBJECTIVE
+
+Transform Revive Network into a trustworthy and technically defensible community repair platform.
+
+The platform should excel at:
+
+1. Preventing avoidable e-waste.
+2. Helping consumers make economically informed repair decisions.
+3. Providing safe, category-specific repair guidance.
+4. Connecting repair requests to appropriately skilled providers.
+5. Improving local spare-parts reuse.
+6. Maintaining verifiable digital repair histories.
+7. Measuring environmental benefits transparently.
+
+The result must preserve the existing Revive Network identity while improving its engineering quality, operational reliability, and research contribution.
+
+Treat security, safety, data integrity, and factual environmental impact as non-negotiable product requirements.

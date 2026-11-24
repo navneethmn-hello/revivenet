@@ -1,0 +1,142 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --nb-yellow: #ffe17c;
+    --nb-charcoal: #171e19;
+    --nb-sage: #b7c6c2;
+    --nb-white: #ffffff;
+    --nb-black: #000000;
+  }
+
+  body {
+    font-family: 'Satoshi', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-weight: 500;
+    color: #000000;
+    background-color: #ffffff;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, h4, h5, h6, .font-display {
+    font-family: 'Cabinet Grotesk', 'Satoshi', -apple-system, BlinkMacSystemFont, sans-serif;
+    letter-spacing: -0.03em;
+  }
+}
+
+/* Neo-Brutalist Radial Dot Pattern on Yellow Backgrounds */
+.bg-nb-yellow-dots {
+  background-color: #ffe17c;
+  background-image: radial-gradient(rgba(0, 0, 0, 0.1) 1.5px, transparent 1.5px);
+  background-size: 32px 32px;
+}
+
+/* Hard Offset Shadows (0 blur) */
+.nb-shadow-sm {
+  box-shadow: 4px 4px 0px 0px #000000;
+}
+
+.nb-shadow-lg {
+  box-shadow: 8px 8px 0px 0px #000000;
+}
+
+.nb-shadow-xl {
+  box-shadow: 12px 12px 0px 0px #000000;
+}
+
+/* Neo-Brutalist Push Button Micro-interaction */
+.nb-btn {
+  border: 2px solid #000000;
+  box-shadow: 4px 4px 0px 0px #000000;
+  transition: transform 0.18s cubic-bezier(0.175, 0.885, 0.32, 1.275), box-shadow 0.18s cubic-bezier(0.175, 0.885, 0.32, 1.275), background-color 0.15s ease;
+}
+
+.nb-btn:hover:not(:disabled) {
+  transform: translate(4px, 4px);
+  box-shadow: 0px 0px 0px 0px #000000;
+}
+
+.nb-btn:active:not(:disabled) {
+  transform: translate(4px, 4px);
+  box-shadow: 0px 0px 0px 0px #000000;
+}
+
+.nb-btn-lg {
+  border: 2px solid #000000;
+  box-shadow: 8px 8px 0px 0px #000000;
+  transition: transform 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275), box-shadow 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275), background-color 0.15s ease;
+}
+
+.nb-btn-lg:hover:not(:disabled) {
+  transform: translate(4px, 4px);
+  box-shadow: 4px 4px 0px 0px #000000;
+}
+
+/* Outlined Display Keyword */
+.nb-text-stroke {
+  -webkit-text-stroke: 2px #000000;
+  color: transparent;
+}
+
+/* Marquee Animation */
+@keyframes nb-marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-nb-marquee {
+  display: flex;
+  width: max-content;
+  animation: nb-marquee 28s linear infinite;
+}
+
+.animate-nb-marquee:hover {
+  animation-play-state: paused;
+}
+
+/* Neo-Brutalist Horizontal Section Divider with Sage (#b7c6c2) Square Pattern */
+.nb-divider {
+  width: 100%;
+  height: 28px;
+  background-color: #ffffff;
+  background-image: url("data:image/svg+xml,%3Csvg width='28' height='28' viewBox='0 0 28 28' xmlns='http://www.w3.org/2000/svg'%3E%3Crect x='9' y='9' width='10' height='10' fill='%23b7c6c2' stroke='%23000000' stroke-width='1.5'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  background-position: center;
+}
+
+/* OpenStreetMap / Leaflet Neo-Brutalist Overrides */
+.revive-osm-map .leaflet-popup-content-wrapper {
+  border: 2px solid #000000;
+  border-radius: 14px;
+  box-shadow: 4px 4px 0px 0px #000000;
+  padding: 2px;
+  font-family: 'Satoshi', sans-serif;
+}
+
+.revive-osm-map .leaflet-popup-tip {
+  border: 2px solid #000000;
+  box-shadow: 2px 2px 0px 0px #000000;
+}
+
+.revive-osm-map .leaflet-control-zoom a {
+  border: 2px solid #000000 !important;
+  color: #000000 !important;
+  font-weight: 800 !important;
+  background-color: #ffffff !important;
+}
+
+.revive-osm-map .leaflet-control-zoom a:hover {
+  background-color: #ffe17c !important;
+}
+
+.revive-osm-map .leaflet-control-attribution {
+  background: rgba(255, 255, 255, 0.9) !important;
+  border-top: 1px solid #000000;
+  border-left: 1px solid #000000;
+  font-size: 10px !important;
+  color: #000000 !important;
+}
+
