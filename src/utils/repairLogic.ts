@@ -1460,3 +1460,262 @@ export function extractGroundingSources(groundingMetadata: any): {
   return { sources, searchQueries };
 }
 
+// ==========================================
+// 10. iFixit API 2.0 Normalizers & Shopping Part Parser
+// ==========================================
+
+export interface IfixitGuideSummary {
+  guideId: number;
+  title: string;
+  category: string;
+  subject: string;
+  difficulty: string;
+  summary: string;
+  timeRequiredMinutes: number;
+  imageUrl?: string;
+  url: string;
+}
+
+export interface IfixitPartRef {
+  text: string;
+  quantity: number;
+  url?: string;
+  slug?: string | null;
+  wikiTitle?: string;
+  thumbnail?: string;
+  isOptional: boolean;
+  notes?: string | null;
+}
+
+export interface IfixitGuideStep {
+  stepNumber: number;
+  title: string;
+  lines: string[];
+  imageUrls: string[];
+}
+
+export interface IfixitGuideDetail extends IfixitGuideSummary {
+  timeRequired: string;
+  introduction: string;
+  conclusion: string;
+  parts: IfixitPartRef[];
+  tools: IfixitPartRef[];
+  steps: IfixitGuideStep[];
+}
+
+export interface IfixitShoppingPart {
+  slug: string;
+  name: string;
+  mpn?: string;
+  brand?: string;
+  description?: string;
+  price?: number;
+  priceCurrency?: string;
+  availability?: string;
+  inStock?: boolean;
+  ratingValue?: number;
+  reviewCount?: number;
+  imageUrl?: string;
+  storeUrl: string;
+  compatibleDevices: string[];
+  sourceGuideId?: number;
+  sourceGuideTitle?: string;
+}
+
+export function sanitizeIfixitProductSlug(urlOrSlug: string): string | null {
+  const trimmed = (urlOrSlug || '').trim();
+  if (!trimmed) return null;
+
+  let candidate = trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        parsed.hostname !== 'www.ifixit.com' &&
+        parsed.hostname !== 'ifixit.com'
+      ) {
+        return null;
+      }
+      const match = parsed.pathname.match(/^\/products\/([a-zA-Z0-9-]+)\/?$/);
+      if (!match) return null;
+      candidate = match[1];
+    } catch {
+      return null;
+    }
+  }
+
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9-]{1,120}$/.test(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+
+export function stripIfixitMarkup(raw: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw
+    .replace(/\[br\]/gi, ' ')
+    .replace(/'''([^']+)'''/g, '$1')
+    .replace(/''([^']+)''/g, '$1')
+    .replace(/\[\[[^|\]]+\|([^|\]]+)(?:\|[^\]]*)?\]\]/g, '$1')
+    .replace(/\[\[([^\]]+)\]\]/g, '$1')
+    .replace(/\*\*\*([^*]+)\*\*\*/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeIfixitGuideSummary(raw: any): IfixitGuideSummary | null {
+  const guideId = Number(raw?.guideid ?? raw?.guideId);
+  if (!Number.isFinite(guideId) || guideId <= 0) return null;
+
+  const title = stripIfixitMarkup(String(raw?.title || '').trim()) || `iFixit Guide #${guideId}`;
+  const timeSec = Number(raw?.time_required_max || 0);
+  const timeRequiredMinutes = timeSec > 0 ? Math.max(5, Math.round(timeSec / 60)) : 20;
+  const imageObj = raw?.image;
+  const imageUrl =
+    typeof imageObj === 'string'
+      ? imageObj
+      : imageObj?.medium || imageObj?.standard || imageObj?.thumbnail || undefined;
+
+  const rawUrl = typeof raw?.url === 'string' && /^https:\/\/www\.ifixit\.com\//i.test(raw.url)
+    ? raw.url
+    : `https://www.ifixit.com/Guide/repair/${guideId}`;
+
+  return {
+    guideId,
+    title,
+    category: String(raw?.category || 'Electronics').trim(),
+    subject: String(raw?.subject || 'Component').trim(),
+    difficulty: String(raw?.difficulty || 'Moderate').trim(),
+    summary: stripIfixitMarkup(String(raw?.summary || '')),
+    timeRequiredMinutes,
+    imageUrl,
+    url: rawUrl,
+  };
+}
+
+export function normalizeIfixitGuideDetail(raw: any): IfixitGuideDetail | null {
+  const base = normalizeIfixitGuideSummary(raw);
+  if (!base) return null;
+
+  const mapItem = (item: any): IfixitPartRef => {
+    const url = typeof item?.url === 'string' ? item.url : undefined;
+    return {
+      text: String(item?.text || item?.wiki_title || 'Component').trim(),
+      quantity: Math.max(1, Number(item?.quantity || 1)),
+      url,
+      slug: url ? sanitizeIfixitProductSlug(url) : null,
+      wikiTitle: typeof item?.wiki_title === 'string' ? item.wiki_title : undefined,
+      thumbnail: typeof item?.thumbnail === 'string' ? item.thumbnail : undefined,
+      isOptional: Boolean(item?.isoptional),
+      notes: typeof item?.notes === 'string' ? item.notes : null,
+    };
+  };
+
+  const parts: IfixitPartRef[] = Array.isArray(raw?.parts) ? raw.parts.map(mapItem) : [];
+  const tools: IfixitPartRef[] = Array.isArray(raw?.tools) ? raw.tools.map(mapItem) : [];
+
+  const rawSteps = Array.isArray(raw?.steps) ? raw.steps : [];
+  const steps: IfixitGuideStep[] = rawSteps.map((st: any, index: number) => {
+    const lines = Array.isArray(st?.lines)
+      ? st.lines
+          .map((l: any) => stripIfixitMarkup(String(l?.text_raw || '')))
+          .filter((txt: string) => txt.length > 0)
+      : [];
+    const mediaList = Array.isArray(st?.media?.data) ? st.media.data : [];
+    const imageUrls = mediaList
+      .map((m: any) => m?.medium || m?.standard || m?.thumbnail)
+      .filter((u: unknown): u is string => typeof u === 'string' && /^https:\/\//i.test(u));
+
+    return {
+      stepNumber: Number(st?.orderby ?? index + 1),
+      title: stripIfixitMarkup(String(st?.title || '')) || `Step ${index + 1}`,
+      lines,
+      imageUrls,
+    };
+  });
+
+  return {
+    ...base,
+    timeRequired: String(raw?.time_required || `${base.timeRequiredMinutes} mins`),
+    introduction: stripIfixitMarkup(String(raw?.introduction_raw || base.summary || '')),
+    conclusion: stripIfixitMarkup(String(raw?.conclusion_raw || '')),
+    parts,
+    tools,
+    steps,
+  };
+}
+
+export function extractIfixitProductJsonLd(
+  html: string,
+  fallbackSlug: string
+): IfixitShoppingPart | null {
+  const safeSlug = sanitizeIfixitProductSlug(fallbackSlug);
+  if (!safeSlug || !html) return null;
+
+  const matches = [...html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
+  for (const m of matches) {
+    try {
+      const parsed = JSON.parse(m[1]);
+      const candidates = Array.isArray(parsed) ? parsed : [parsed];
+      const product = candidates.find((c) => c && c['@type'] === 'Product');
+      if (!product) continue;
+
+      const offerRaw = Array.isArray(product.offers) ? product.offers[0] : product.offers;
+      const numericPrice = offerRaw?.price !== undefined ? Number(offerRaw.price) : undefined;
+      const availabilityStr = typeof offerRaw?.availability === 'string' ? offerRaw.availability : '';
+      const inStock = availabilityStr
+        ? availabilityStr.toLowerCase().includes('instock')
+        : undefined;
+
+      const compatRaw = Array.isArray(product.isAccessoryOrSparePartFor)
+        ? product.isAccessoryOrSparePartFor
+        : product.isAccessoryOrSparePartFor
+        ? [product.isAccessoryOrSparePartFor]
+        : [];
+      const compatibleDevices = compatRaw
+        .map((d: any) => String(d?.name || '').trim())
+        .filter((n: string) => n.length > 0);
+
+      const images = Array.isArray(product.image)
+        ? product.image
+        : product.image
+        ? [product.image]
+        : [];
+
+      const storeUrl =
+        typeof product.url === 'string' && /^https:\/\/www\.ifixit\.com\/products\//i.test(product.url)
+          ? product.url
+          : `https://www.ifixit.com/products/${safeSlug}`;
+
+      return {
+        slug: safeSlug,
+        name: String(product.name || safeSlug).trim(),
+        mpn: typeof product.mpn === 'string' ? product.mpn : typeof product.sku === 'string' ? product.sku : undefined,
+        brand: typeof product.brand?.name === 'string' ? product.brand.name : 'iFixit',
+        description: stripIfixitMarkup(String(product.description || '')),
+        price: numericPrice !== undefined && Number.isFinite(numericPrice) ? numericPrice : undefined,
+        priceCurrency: typeof offerRaw?.priceCurrency === 'string' ? offerRaw.priceCurrency : 'USD',
+        availability: inStock === true ? 'In Stock' : inStock === false ? 'Out of Stock' : 'Check Store',
+        inStock,
+        ratingValue:
+          product.aggregateRating?.ratingValue !== undefined
+            ? Number(product.aggregateRating.ratingValue)
+            : undefined,
+        reviewCount:
+          product.aggregateRating?.reviewCount !== undefined
+            ? Number(product.aggregateRating.reviewCount)
+            : undefined,
+        imageUrl: typeof images[0] === 'string' ? images[0] : undefined,
+        storeUrl,
+        compatibleDevices,
+      };
+    } catch {
+      // Ignore malformed ld+json block and continue
+    }
+  }
+
+  return null;
+}
+
+

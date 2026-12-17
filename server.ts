@@ -21,6 +21,12 @@ import {
   calculateSpecImpactMetrics,
   checkDiyQuerySafety,
   extractGroundingSources,
+  extractIfixitProductJsonLd,
+  IfixitGuideSummary,
+  IfixitShoppingPart,
+  normalizeIfixitGuideDetail,
+  normalizeIfixitGuideSummary,
+  sanitizeIfixitProductSlug,
 } from './src/utils/repairLogic';
 import {
   APPLIANCES_DATABASE,
@@ -90,6 +96,10 @@ const osmReverseCache = new Map<string, { data: any; expiresAt: number }>();
 const externalShopsCache = new Map<string, { data: any[]; expiresAt: number }>();
 const diyGroundingCache = new Map<string, { data: any; expiresAt: number }>();
 let diyGroundingCooldownUntil = 0;
+const ifixitGuideSearchCache = new Map<string, { data: any; expiresAt: number }>();
+const ifixitGuideDetailCache = new Map<number, { data: any; expiresAt: number }>();
+const ifixitPartDetailsCache = new Map<string, { data: IfixitShoppingPart | null; expiresAt: number }>();
+const ifixitPartSearchCache = new Map<string, { data: any; expiresAt: number }>();
 
 // Per-User Rate Limiter (Section 5.2 & 14)
 const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -672,6 +682,434 @@ Keep it clear, structured with concise bullet points, and explicitly state when 
     data: null,
     error: friendlyMessage,
   });
+});
+
+// ==========================================
+// iFixit API 2.0 Integration (DIY Manuals & Shopping Parts)
+// ==========================================
+
+function getIfixitHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    'User-Agent': 'ReviveNetwork/1.0 (https://revive-network.app)',
+    Accept: 'application/json',
+  };
+  const key = (process.env.IFIXIT_API_KEY || '').trim();
+  if (key && key !== 'MY_IFIXIT_API_KEY') {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  return headers;
+}
+
+async function fetchIfixitProductDetailsBySlug(slug: string): Promise<IfixitShoppingPart | null> {
+  const safeSlug = sanitizeIfixitProductSlug(slug);
+  if (!safeSlug) return null;
+
+  const cached = ifixitPartDetailsCache.get(safeSlug);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    // Constructed strictly from validated alphanumeric-dash slug against fixed iFixit host
+    const url = `https://www.ifixit.com/products/${encodeURIComponent(safeSlug)}`;
+    const response = await fetch(url, {
+      headers: {
+        'User-Agent': 'ReviveNetwork/1.0',
+        Accept: 'text/html,application/xhtml+xml',
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      ifixitPartDetailsCache.set(safeSlug, { data: null, expiresAt: Date.now() + 10 * 60 * 1000 });
+      return null;
+    }
+    const html = await response.text();
+    const extracted = extractIfixitProductJsonLd(html, safeSlug);
+    ifixitPartDetailsCache.set(safeSlug, {
+      data: extracted,
+      expiresAt: Date.now() + 60 * 60 * 1000,
+    });
+    return extracted;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+app.get('/api/ifixit/guides/search', rateLimit('ifixit_guides', 30, 60_000), async (req, res) => {
+  const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const applianceId = typeof req.query.applianceId === 'string' ? req.query.applianceId.trim() : '';
+
+  if (rawQuery.length < 2 || rawQuery.length > 150) {
+    return res.status(400).json({
+      ok: false,
+      safetyBlocked: false,
+      data: null,
+      error: 'Enter at least 2 characters to search iFixit repair manuals.',
+    });
+  }
+
+  const safetyCheck = checkDiyQuerySafety(rawQuery, applianceId || undefined, platformConfig.hardGatedAppliances);
+  if (safetyCheck.blocked) {
+    return res.json({
+      ok: true,
+      safetyBlocked: true,
+      safetyReason: safetyCheck.reason,
+      data: { guides: [], totalResults: 0 },
+      error: null,
+    });
+  }
+
+  const cacheKey = rawQuery.toLowerCase();
+  const cached = ifixitGuideSearchCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return res.json({
+      ok: true,
+      safetyBlocked: false,
+      authenticatedWithKey: Boolean((process.env.IFIXIT_API_KEY || '').trim()),
+      cached: true,
+      data: cached.data,
+      error: null,
+    });
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const url = `https://www.ifixit.com/api/2.0/search/${encodeURIComponent(rawQuery)}?filter=guide&limit=12`;
+    const apiRes = await fetch(url, {
+      headers: getIfixitHeaders(),
+      signal: controller.signal,
+    });
+    if (!apiRes.ok) {
+      return res.status(502).json({
+        ok: false,
+        safetyBlocked: false,
+        data: null,
+        error: `iFixit search returned HTTP ${apiRes.status}.`,
+      });
+    }
+    const payload: any = await apiRes.json();
+    const rawResults = Array.isArray(payload?.results) ? payload.results : [];
+    const guides = rawResults
+      .map((item: unknown) => normalizeIfixitGuideSummary(item))
+      .filter((g: IfixitGuideSummary | null): g is IfixitGuideSummary => {
+        if (!g) return false;
+        return !checkDiyQuerySafety(`${g.title} ${g.category} ${g.subject}`, undefined, platformConfig.hardGatedAppliances).blocked;
+      })
+      .slice(0, 9);
+
+    const data = {
+      guides,
+      totalResults: Number(payload?.totalResults ?? guides.length),
+    };
+    ifixitGuideSearchCache.set(cacheKey, { data, expiresAt: Date.now() + 30 * 60 * 1000 });
+
+    return res.json({
+      ok: true,
+      safetyBlocked: false,
+      authenticatedWithKey: Boolean((process.env.IFIXIT_API_KEY || '').trim()),
+      data,
+      error: null,
+    });
+  } catch (err: any) {
+    console.warn('iFixit guide search warning:', err?.message || err);
+    return res.status(502).json({
+      ok: false,
+      safetyBlocked: false,
+      data: null,
+      error: 'Unable to reach iFixit guide directory right now.',
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+app.get('/api/ifixit/guides/:id', rateLimit('ifixit_guide_detail', 40, 60_000), async (req, res) => {
+  const idStr = (req.params.id || '').trim();
+  if (!/^\d{1,10}$/.test(idStr)) {
+    return res.status(400).json({ ok: false, data: null, error: 'Invalid iFixit guide ID.' });
+  }
+  const guideId = Number(idStr);
+
+  const cached = ifixitGuideDetailCache.get(guideId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return res.json({
+      ok: true,
+      safetyBlocked: false,
+      authenticatedWithKey: Boolean((process.env.IFIXIT_API_KEY || '').trim()),
+      data: cached.data,
+      error: null,
+    });
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const apiRes = await fetch(`https://www.ifixit.com/api/2.0/guides/${guideId}`, {
+      headers: getIfixitHeaders(),
+      signal: controller.signal,
+    });
+    if (!apiRes.ok) {
+      return res.status(apiRes.status === 404 ? 404 : 502).json({
+        ok: false,
+        data: null,
+        error: `Could not load iFixit guide #${guideId}.`,
+      });
+    }
+    const raw = await apiRes.json();
+    const detail = normalizeIfixitGuideDetail(raw);
+    if (!detail) {
+      return res.status(404).json({ ok: false, data: null, error: 'Guide details unavailable.' });
+    }
+
+    const safetyCheck = checkDiyQuerySafety(
+      `${detail.title} ${detail.category} ${detail.subject}`,
+      undefined,
+      platformConfig.hardGatedAppliances
+    );
+    if (safetyCheck.blocked) {
+      return res.json({
+        ok: true,
+        safetyBlocked: true,
+        safetyReason: safetyCheck.reason,
+        data: null,
+        error: null,
+      });
+    }
+
+    // Filter out any forbidden HV parts inside guide parts list
+    detail.parts = detail.parts.filter(
+      (p) => validateSparePartListing({ partName: p.text, specs: p.notes || '' }).isValid
+    );
+
+    ifixitGuideDetailCache.set(guideId, { data: detail, expiresAt: Date.now() + 60 * 60 * 1000 });
+    return res.json({
+      ok: true,
+      safetyBlocked: false,
+      authenticatedWithKey: Boolean((process.env.IFIXIT_API_KEY || '').trim()),
+      data: detail,
+      error: null,
+    });
+  } catch (err: any) {
+    console.warn('iFixit guide detail warning:', err?.message || err);
+    return res.status(502).json({
+      ok: false,
+      data: null,
+      error: 'Unable to fetch guide steps from iFixit.',
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+app.get('/api/ifixit/parts/details', rateLimit('ifixit_part_detail', 40, 60_000), async (req, res) => {
+  const input = typeof req.query.slug === 'string'
+    ? req.query.slug
+    : typeof req.query.url === 'string'
+    ? req.query.url
+    : '';
+  const safeSlug = sanitizeIfixitProductSlug(input);
+  if (!safeSlug) {
+    return res.status(400).json({
+      ok: false,
+      data: null,
+      error: 'Invalid iFixit product identifier.',
+    });
+  }
+
+  const hvCheck = validateSparePartListing({ partName: safeSlug.replace(/-/g, ' ') });
+  if (!hvCheck.isValid) {
+    return res.status(403).json({ ok: false, data: null, error: hvCheck.reason });
+  }
+
+  const partDetails = await fetchIfixitProductDetailsBySlug(safeSlug);
+  if (!partDetails) {
+    return res.status(404).json({
+      ok: false,
+      data: null,
+      error: 'Shopping part details not found on iFixit store.',
+    });
+  }
+
+  const fullHvCheck = validateSparePartListing({
+    partName: partDetails.name,
+    specs: partDetails.description,
+    compatibleAppliances: partDetails.compatibleDevices,
+  });
+  if (!fullHvCheck.isValid) {
+    return res.status(403).json({ ok: false, data: null, error: fullHvCheck.reason });
+  }
+
+  return res.json({ ok: true, data: partDetails, error: null });
+});
+
+app.get('/api/ifixit/parts/search', rateLimit('ifixit_parts_search', 20, 60_000), async (req, res) => {
+  const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : 'laptop battery';
+  if (rawQuery.length < 2 || rawQuery.length > 150) {
+    return res.status(400).json({
+      ok: false,
+      data: null,
+      error: 'Enter at least 2 characters to search iFixit shopping parts.',
+    });
+  }
+
+  const hvQueryCheck = validateSparePartListing({ partName: rawQuery });
+  if (!hvQueryCheck.isValid) {
+    return res.json({
+      ok: true,
+      safetyBlocked: true,
+      safetyReason: hvQueryCheck.reason,
+      data: { parts: [] },
+      error: null,
+    });
+  }
+
+  const cacheKey = rawQuery.toLowerCase();
+  const cached = ifixitPartSearchCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return res.json({
+      ok: true,
+      safetyBlocked: false,
+      authenticatedWithKey: Boolean((process.env.IFIXIT_API_KEY || '').trim()),
+      cached: true,
+      data: cached.data,
+      error: null,
+    });
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const searchUrl = `https://www.ifixit.com/api/2.0/search/${encodeURIComponent(rawQuery)}?filter=guide&limit=8`;
+    const searchRes = await fetch(searchUrl, {
+      headers: getIfixitHeaders(),
+      signal: controller.signal,
+    });
+    if (!searchRes.ok) {
+      return res.status(502).json({
+        ok: false,
+        data: null,
+        error: `iFixit parts search returned HTTP ${searchRes.status}.`,
+      });
+    }
+    const searchPayload: any = await searchRes.json();
+    const matchedGuides: IfixitGuideSummary[] = (Array.isArray(searchPayload?.results) ? searchPayload.results : [])
+      .map((item: unknown) => normalizeIfixitGuideSummary(item))
+      .filter((g: IfixitGuideSummary | null): g is IfixitGuideSummary => {
+        if (!g) return false;
+        return !checkDiyQuerySafety(`${g.title} ${g.category} ${g.subject}`, undefined, platformConfig.hardGatedAppliances).blocked;
+      })
+      .slice(0, 4);
+
+    // Fetch details of top 4 guides in parallel to harvest associated iFixit store parts
+    const guideDetails = await Promise.all(
+      matchedGuides.map(async (g: IfixitGuideSummary) => {
+        const existing = ifixitGuideDetailCache.get(g.guideId);
+        if (existing && existing.expiresAt > Date.now()) return existing.data;
+        try {
+          const gRes = await fetch(`https://www.ifixit.com/api/2.0/guides/${g.guideId}`, {
+            headers: getIfixitHeaders(),
+            signal: controller.signal,
+          });
+          if (!gRes.ok) return null;
+          const normalized = normalizeIfixitGuideDetail(await gRes.json());
+          if (normalized) {
+            ifixitGuideDetailCache.set(g.guideId, {
+              data: normalized,
+              expiresAt: Date.now() + 60 * 60 * 1000,
+            });
+          }
+          return normalized;
+        } catch {
+          return null;
+        }
+      })
+    );
+
+    const candidateMap = new Map<
+      string,
+      { slug: string; text: string; thumbnail?: string; storeUrl: string; guideId: number; guideTitle: string }
+    >();
+
+    for (const gd of guideDetails) {
+      if (!gd) continue;
+      for (const part of gd.parts) {
+        if (!part.slug) continue;
+        if (!validateSparePartListing({ partName: part.text, specs: part.notes || '' }).isValid) continue;
+        if (!candidateMap.has(part.slug)) {
+          candidateMap.set(part.slug, {
+            slug: part.slug,
+            text: part.text,
+            thumbnail: part.thumbnail,
+            storeUrl: part.url || `https://www.ifixit.com/products/${part.slug}`,
+            guideId: gd.guideId,
+            guideTitle: gd.title,
+          });
+        }
+      }
+    }
+
+    const candidates = Array.from(candidateMap.values()).slice(0, 6);
+    const enrichedParts = await Promise.all(
+      candidates.map(async (cand) => {
+        const shop = await fetchIfixitProductDetailsBySlug(cand.slug);
+        if (shop) {
+          return {
+            ...shop,
+            imageUrl: shop.imageUrl || cand.thumbnail,
+            sourceGuideId: cand.guideId,
+            sourceGuideTitle: cand.guideTitle,
+          };
+        }
+        return {
+          slug: cand.slug,
+          name: cand.text,
+          imageUrl: cand.thumbnail,
+          storeUrl: cand.storeUrl,
+          compatibleDevices: [],
+          availability: 'Check Store',
+          sourceGuideId: cand.guideId,
+          sourceGuideTitle: cand.guideTitle,
+        } as IfixitShoppingPart;
+      })
+    );
+
+    const safeParts = enrichedParts.filter(
+      (p) =>
+        validateSparePartListing({
+          partName: p.name,
+          specs: p.description,
+          compatibleAppliances: p.compatibleDevices,
+        }).isValid
+    );
+
+    const data = {
+      parts: safeParts,
+      guidesChecked: matchedGuides.length,
+    };
+    ifixitPartSearchCache.set(cacheKey, { data, expiresAt: Date.now() + 30 * 60 * 1000 });
+
+    return res.json({
+      ok: true,
+      safetyBlocked: false,
+      authenticatedWithKey: Boolean((process.env.IFIXIT_API_KEY || '').trim()),
+      data,
+      error: null,
+    });
+  } catch (err: any) {
+    console.warn('iFixit parts search warning:', err?.message || err);
+    return res.status(502).json({
+      ok: false,
+      data: null,
+      error: 'Unable to fetch shopping parts from iFixit right now.',
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 });
 
 // ==========================================

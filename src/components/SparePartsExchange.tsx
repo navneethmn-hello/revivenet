@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { APIProvider, Map as GoogleMapComponent, AdvancedMarker, Pin } from '@vis.gl/react-google-maps';
 import { SparePart, ApplianceCategory } from '../types';
 import {
@@ -15,9 +15,13 @@ import {
   Map as MapIcon,
   List as ListIcon,
   RefreshCw,
+  ExternalLink,
+  Loader2,
+  Star,
+  Wrench,
 } from 'lucide-react';
 import { CATEGORIES_CONFIG } from '../utils/repairDatabase';
-import { validateSparePartListing } from '../utils/repairLogic';
+import { IfixitShoppingPart, validateSparePartListing } from '../utils/repairLogic';
 import { useAuth } from '../firebase/authContext';
 import type { LoadState } from '../utils/store';
 
@@ -83,6 +87,51 @@ export const SparePartsExchange: React.FC<SparePartsExchangeProps> = ({
   // Report modal
   const [reportTargetPart, setReportTargetPart] = useState<SparePart | null>(null);
   const [reportReason, setReportReason] = useState('');
+
+  // iFixit Shopping Parts Catalog tab
+  const [catalogSource, setCatalogSource] = useState<'community' | 'ifixit'>('community');
+  const [ifixitPartQuery, setIfixitPartQuery] = useState('laptop battery');
+  const [ifixitPartsLoading, setIfixitPartsLoading] = useState(false);
+  const [ifixitPartsError, setIfixitPartsError] = useState<string | null>(null);
+  const [ifixitPartsSafetyReason, setIfixitPartsSafetyReason] = useState<string | null>(null);
+  const [ifixitShoppingParts, setIfixitShoppingParts] = useState<IfixitShoppingPart[]>([]);
+  const [selectedIfixitPart, setSelectedIfixitPart] = useState<IfixitShoppingPart | null>(null);
+  const [ifixitLoadedOnce, setIfixitLoadedOnce] = useState(false);
+
+  const fetchIfixitPartsCatalog = async (queryText: string) => {
+    const trimmed = queryText.trim();
+    if (trimmed.length < 2) {
+      setIfixitPartsError('Enter at least 2 characters to search iFixit shopping parts.');
+      return;
+    }
+    setIfixitPartsLoading(true);
+    setIfixitPartsError(null);
+    setIfixitPartsSafetyReason(null);
+    try {
+      const res = await fetch(`/api/ifixit/parts/search?q=${encodeURIComponent(trimmed)}`);
+      const payload = await res.json();
+      if (payload?.safetyBlocked) {
+        setIfixitShoppingParts([]);
+        setIfixitPartsSafetyReason(payload.safetyReason || 'High-voltage components cannot be listed.');
+        return;
+      }
+      if (!res.ok || !payload?.ok || !payload?.data) {
+        throw new Error(payload?.error || 'Could not load iFixit shopping parts.');
+      }
+      setIfixitShoppingParts(payload.data.parts || []);
+      setIfixitLoadedOnce(true);
+    } catch (err: any) {
+      setIfixitPartsError(err?.message || 'Unable to load iFixit shopping parts.');
+    } finally {
+      setIfixitPartsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (catalogSource === 'ifixit' && !ifixitLoadedOnce && !ifixitPartsLoading) {
+      fetchIfixitPartsCatalog(ifixitPartQuery);
+    }
+  }, [catalogSource, ifixitLoadedOnce]);
 
   const activePartsList = parts || [];
 
@@ -245,6 +294,231 @@ export const SparePartsExchange: React.FC<SparePartsExchangeProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Source Mode Switcher: Community Salvaged vs iFixit Shopping Parts */}
+        <div className="flex flex-wrap items-center gap-3 mb-6">
+          <button
+            type="button"
+            onClick={() => setCatalogSource('community')}
+            className={`px-4 py-2.5 text-xs font-extrabold rounded-xl border-2 border-black transition-colors flex items-center gap-2 ${
+              catalogSource === 'community'
+                ? 'bg-[#ffe17c] text-black nb-shadow-sm'
+                : 'bg-white text-black hover:bg-[#b7c6c2]'
+            }`}
+          >
+            <Package className="w-4 h-4" />
+            <span>Community Salvaged Exchange ({activePartsList.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCatalogSource('ifixit')}
+            className={`px-4 py-2.5 text-xs font-extrabold rounded-xl border-2 border-black transition-colors flex items-center gap-2 ${
+              catalogSource === 'ifixit'
+                ? 'bg-[#171e19] text-[#ffe17c] nb-shadow-sm'
+                : 'bg-white text-black hover:bg-[#ffe17c]'
+            }`}
+          >
+            <Wrench className="w-4 h-4" />
+            <span>iFixit Shopping Parts Catalog</span>
+          </button>
+        </div>
+
+        {catalogSource === 'ifixit' ? (
+          <div className="space-y-6">
+            <div className="bg-white border-2 border-black rounded-2xl p-5 nb-shadow-sm space-y-4">
+              <div>
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-[#ffe17c] border border-black rounded text-[11px] font-extrabold uppercase tracking-wider text-black mb-1.5">
+                  <ShoppingBag className="w-3.5 h-3.5" />
+                  <span>iFixit API 2.0 · Replacement Part Pricing &amp; Stock</span>
+                </div>
+                <h2 className="font-display font-extrabold text-2xl text-black">
+                  Search Official iFixit Shopping Parts
+                </h2>
+                <p className="text-xs text-neutral-700 font-medium mt-0.5">
+                  Look up real-time part SKUs, pricing, availability, ratings, and device compatibility sourced directly from iFixit repair guides.
+                </p>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  fetchIfixitPartsCatalog(ifixitPartQuery);
+                }}
+                className="flex flex-col sm:flex-row gap-3"
+              >
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-black absolute left-3.5 top-3.5 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={ifixitPartQuery}
+                    onChange={(e) => setIfixitPartQuery(e.target.value)}
+                    placeholder="Search device or component (e.g. 'laptop battery', 'fan', 'display', 'speaker')..."
+                    className="w-full h-11 pl-10 pr-3 text-sm font-bold bg-[#f4f4f5] border-2 border-black rounded-xl text-black focus:outline-none focus:bg-white"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={ifixitPartsLoading}
+                  className="nb-btn h-11 px-5 bg-[#171e19] text-[#ffe17c] text-xs font-extrabold rounded-xl flex items-center justify-center gap-2 shrink-0"
+                >
+                  {ifixitPartsLoading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Fetching Parts...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Search className="w-4 h-4" />
+                      <span>Lookup Shopping Parts</span>
+                    </>
+                  )}
+                </button>
+              </form>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-neutral-600">
+                  Quick Search:
+                </span>
+                {['laptop battery', 'fan', 'display', 'speaker', 'charger port'].map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => {
+                      setIfixitPartQuery(chip);
+                      fetchIfixitPartsCatalog(chip);
+                    }}
+                    className={`px-3 py-1 text-xs font-bold border-2 border-black rounded-lg capitalize ${
+                      ifixitPartQuery.toLowerCase() === chip
+                        ? 'bg-[#ffe17c] text-black'
+                        : 'bg-[#f4f4f5] hover:bg-[#b7c6c2] text-black'
+                    }`}
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {ifixitPartsSafetyReason && (
+              <div className="p-4 bg-[#ffe17c] border-2 border-black rounded-xl flex items-start gap-3 nb-shadow-sm">
+                <AlertTriangle className="w-5 h-5 text-black shrink-0 mt-0.5" />
+                <div className="text-xs font-bold text-black">{ifixitPartsSafetyReason}</div>
+              </div>
+            )}
+
+            {ifixitPartsError && (
+              <div className="p-4 bg-white border-2 border-black rounded-xl flex items-center gap-2.5 text-xs font-bold text-black">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{ifixitPartsError}</span>
+              </div>
+            )}
+
+            {ifixitPartsLoading && (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {[1, 2, 3].map((n) => (
+                  <div key={n} className="bg-white border-2 border-black rounded-2xl p-5 h-64 animate-pulse" />
+                ))}
+              </div>
+            )}
+
+            {!ifixitPartsLoading && ifixitShoppingParts.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {ifixitShoppingParts.map((sp) => (
+                  <div
+                    key={sp.slug}
+                    className="bg-white border-2 border-black rounded-2xl p-5 flex flex-col justify-between nb-shadow-sm"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-3">
+                        <span className="text-[11px] font-mono font-extrabold text-black bg-[#ffe17c] border border-black px-2 py-0.5 rounded-md uppercase">
+                          {sp.mpn || sp.slug.slice(0, 14)}
+                        </span>
+                        <span
+                          className={`text-[11px] font-extrabold px-2.5 py-0.5 border border-black rounded-md ${
+                            sp.inStock === false ? 'bg-neutral-200 text-neutral-800' : 'bg-[#b7c6c2] text-black'
+                          }`}
+                        >
+                          {sp.availability || 'Check Store'}
+                        </span>
+                      </div>
+
+                      {sp.imageUrl && (
+                        <div className="mb-3 h-40 bg-[#f4f4f5] border-2 border-black rounded-xl overflow-hidden flex items-center justify-center">
+                          <img
+                            src={sp.imageUrl}
+                            alt={sp.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-contain p-2"
+                          />
+                        </div>
+                      )}
+
+                      <h3 className="font-display font-extrabold text-lg text-black leading-snug mb-1.5">
+                        {sp.name}
+                      </h3>
+
+                      {sp.description && (
+                        <p className="text-xs text-neutral-700 font-medium line-clamp-2 mb-3">
+                          {sp.description}
+                        </p>
+                      )}
+
+                      <div className="text-xs text-neutral-700 space-y-1 py-2.5 border-t-2 border-black mb-4">
+                        {sp.sourceGuideTitle && (
+                          <div className="truncate">
+                            <span className="font-medium">Guide: </span>
+                            <strong className="text-black">{sp.sourceGuideTitle}</strong>
+                          </div>
+                        )}
+                        {sp.ratingValue !== undefined && (
+                          <div className="flex items-center gap-1 font-bold text-black">
+                            <Star className="w-3.5 h-3.5 fill-[#ffbc2e] text-black" />
+                            <span>
+                              {sp.ratingValue} ({sp.reviewCount || 0} reviews)
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-3 border-t-2 border-black gap-2">
+                      <div>
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-neutral-600">
+                          Store Price
+                        </div>
+                        <div className="font-display text-xl font-extrabold font-mono text-black">
+                          {sp.price !== undefined
+                            ? `${sp.priceCurrency === 'USD' ? '$' : ''}${sp.price.toFixed(2)}`
+                            : 'Check Store'}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedIfixitPart(sp)}
+                          className="nb-btn h-10 px-3 bg-white text-black text-xs font-extrabold rounded-xl"
+                        >
+                          Details
+                        </button>
+                        <a
+                          href={sp.storeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="nb-btn h-10 px-3 bg-[#171e19] text-[#ffe17c] text-xs font-extrabold rounded-xl inline-flex items-center gap-1"
+                        >
+                          <span>Shop</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
 
         {/* Filter and Search Bar */}
         <div className="bg-white border-2 border-black rounded-2xl p-4 mb-6 space-y-3 nb-shadow-sm">
@@ -951,6 +1225,107 @@ export const SparePartsExchange: React.FC<SparePartsExchangeProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        )}
+          </>
+        )}
+
+        {/* iFixit Shopping Part Details Modal (Always accessible across tabs) */}
+        {selectedIfixitPart && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ifixit-part-modal-title"
+            className="fixed inset-0 z-50 overflow-y-auto bg-black/70 flex items-center justify-center p-3 sm:p-6"
+          >
+            <div className="bg-white border-2 border-black rounded-2xl w-full max-w-lg overflow-hidden nb-shadow-xl">
+              <div className="px-6 py-4 border-b-2 border-black flex items-center justify-between bg-[#ffe17c]">
+                <h2 id="ifixit-part-modal-title" className="font-display font-extrabold text-lg text-black">
+                  iFixit Shopping Part Details
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIfixitPart(null)}
+                  className="w-8 h-8 bg-white border-2 border-black rounded-lg flex items-center justify-center text-black font-bold"
+                  aria-label="Close part details"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                {selectedIfixitPart.imageUrl && (
+                  <div className="h-44 bg-[#f4f4f5] border-2 border-black rounded-xl overflow-hidden flex items-center justify-center">
+                    <img
+                      src={selectedIfixitPart.imageUrl}
+                      alt={selectedIfixitPart.name}
+                      referrerPolicy="no-referrer"
+                      className="h-full object-contain p-3"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 mb-1.5">
+                    {selectedIfixitPart.mpn && (
+                      <span className="px-2 py-0.5 bg-[#ffe17c] border border-black rounded font-mono text-[11px] font-extrabold text-black">
+                        MPN: {selectedIfixitPart.mpn}
+                      </span>
+                    )}
+                    <span className="px-2 py-0.5 bg-[#b7c6c2] border border-black rounded text-[11px] font-extrabold text-black">
+                      {selectedIfixitPart.availability || 'Check Store'}
+                    </span>
+                  </div>
+                  <h3 className="font-display font-extrabold text-xl text-black">
+                    {selectedIfixitPart.name}
+                  </h3>
+                  {selectedIfixitPart.description && (
+                    <p className="text-xs text-neutral-700 font-medium mt-1 leading-relaxed">
+                      {selectedIfixitPart.description}
+                    </p>
+                  )}
+                </div>
+
+                {selectedIfixitPart.compatibleDevices.length > 0 && (
+                  <div className="p-3 bg-[#f4f4f5] border-2 border-black rounded-xl">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-black mb-1.5">
+                      Compatible Devices
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedIfixitPart.compatibleDevices.map((dev) => (
+                        <span
+                          key={dev}
+                          className="px-2 py-0.5 bg-white border border-black rounded text-[11px] font-bold text-black"
+                        >
+                          {dev}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between pt-3 border-t-2 border-black">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase text-neutral-600">Price</div>
+                    <div className="font-display text-2xl font-extrabold font-mono text-black">
+                      {selectedIfixitPart.price !== undefined
+                        ? `${selectedIfixitPart.priceCurrency === 'USD' ? '$' : ''}${selectedIfixitPart.price.toFixed(2)} ${selectedIfixitPart.priceCurrency}`
+                        : 'Check Store'}
+                    </div>
+                  </div>
+
+                  <a
+                    href={selectedIfixitPart.storeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="nb-btn h-11 px-5 bg-[#171e19] text-[#ffe17c] text-xs font-extrabold rounded-xl inline-flex items-center gap-2"
+                  >
+                    <span>View on iFixit Store</span>
+                    <ExternalLink className="w-4 h-4" />
+                  </a>
+                </div>
+              </div>
+            </div>
           </div>
         )}
       </div>

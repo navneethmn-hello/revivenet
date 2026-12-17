@@ -33,6 +33,11 @@ import {
   getCostBenefitRecommendation,
   checkDiyQuerySafety,
   extractGroundingSources,
+  sanitizeIfixitProductSlug,
+  stripIfixitMarkup,
+  normalizeIfixitGuideSummary,
+  normalizeIfixitGuideDetail,
+  extractIfixitProductJsonLd,
 } from './repairLogic';
 import { MOCK_TECHNICIANS, MOCK_PARTS_INVENTORY } from './repairDatabase';
 import type { RepairTicket, SparePart } from '../types';
@@ -490,4 +495,117 @@ test('DIY Search Grounding: blocks lethal-hazard queries and extracts unique web
   assert.equal(parsed.sources[1].title, 'Repair.org Wiring Advisory');
 });
 
+test('iFixit API 2.0: sanitizes product slugs (SSRF defense) and strips wiki markup', () => {
+  assert.equal(sanitizeIfixitProductSlug('IF145-307-4'), 'IF145-307-4');
+  assert.equal(
+    sanitizeIfixitProductSlug('https://www.ifixit.com/products/IF145-307-4/'),
+    'IF145-307-4'
+  );
+  assert.equal(
+    sanitizeIfixitProductSlug('https://ifixit.com/products/spudger-123'),
+    'spudger-123'
+  );
 
+  // SSRF / path traversal / external host rejection
+  assert.equal(sanitizeIfixitProductSlug('https://evil.example.com/products/IF145-307-4'), null);
+  assert.equal(sanitizeIfixitProductSlug('http://169.254.169.254/latest/meta-data'), null);
+  assert.equal(sanitizeIfixitProductSlug('../../etc/passwd'), null);
+  assert.equal(sanitizeIfixitProductSlug(''), null);
+
+  const cleaned = stripIfixitMarkup(
+    "Remove the '''two''' [[guide:123|Phillips #0]] screws [br] and **gently** pry."
+  );
+  assert.equal(cleaned, 'Remove the two Phillips #0 screws and gently pry.');
+});
+
+test('iFixit API 2.0: normalizes guide summaries, step details, and Product JSON-LD', () => {
+  const summary = normalizeIfixitGuideSummary({
+    guideid: 159084,
+    title: "HP Laptop [[Battery]] Replacement",
+    category: 'HP Laptop',
+    subject: 'Battery',
+    difficulty: 'Easy',
+    summary: 'Replace the worn battery safely.[br]Power off first.',
+    time_required_max: 900,
+    image: { medium: 'https://guide-images.cdn.ifixit.com/igi/test.medium' },
+    url: 'https://www.ifixit.com/Guide/HP+Laptop+Battery+Replacement/159084',
+  });
+  assert.ok(summary);
+  assert.equal(summary.guideId, 159084);
+  assert.equal(summary.title, 'HP Laptop Battery Replacement');
+  assert.equal(summary.timeRequiredMinutes, 15);
+  assert.equal(summary.imageUrl, 'https://guide-images.cdn.ifixit.com/igi/test.medium');
+
+  const detail = normalizeIfixitGuideDetail({
+    guideid: 159084,
+    title: 'HP Laptop Battery Replacement',
+    time_required: '15 minutes',
+    introduction_raw: "Power down '''completely'''.",
+    conclusion_raw: 'Calibrate battery.',
+    parts: [
+      {
+        text: 'HP HT03XL Battery',
+        quantity: 1,
+        url: 'https://www.ifixit.com/products/hp-ht03xl-battery',
+        isoptional: false,
+      },
+    ],
+    tools: [
+      {
+        text: 'Spudger',
+        quantity: 1,
+        url: 'https://www.ifixit.com/products/spudger',
+        isoptional: false,
+      },
+    ],
+    steps: [
+      {
+        orderby: 1,
+        title: 'Remove back cover',
+        lines: [{ text_raw: 'Unscrew **eight** fasteners.' }],
+        media: { data: [{ medium: 'https://guide-images.cdn.ifixit.com/igi/step1.medium' }] },
+      },
+    ],
+  });
+  assert.ok(detail);
+  assert.equal(detail.parts.length, 1);
+  assert.equal(detail.parts[0].slug, 'hp-ht03xl-battery');
+  assert.equal(detail.tools[0].slug, 'spudger');
+  assert.equal(detail.steps[0].lines[0], 'Unscrew eight fasteners.');
+  assert.equal(detail.steps[0].imageUrls.length, 1);
+
+  const sampleHtml = `
+    <html><head>
+      <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": "HP HT03XL Battery",
+        "mpn": "IF290-112-1",
+        "brand": { "@type": "Brand", "name": "iFixit" },
+        "description": "Replacement **lithium-ion** laptop battery.",
+        "image": ["https://cdn.ifixit.com/part.jpg"],
+        "isAccessoryOrSparePartFor": [{ "name": "HP Pavilion 15" }, { "name": "HP 250 G7" }],
+        "aggregateRating": { "ratingValue": 4.8, "reviewCount": 42 },
+        "offers": {
+          "price": "44.99",
+          "priceCurrency": "USD",
+          "availability": "https://schema.org/InStock"
+        }
+      }
+      </script>
+    </head></html>
+  `;
+  const part = extractIfixitProductJsonLd(sampleHtml, 'hp-ht03xl-battery');
+  assert.ok(part);
+  assert.equal(part.slug, 'hp-ht03xl-battery');
+  assert.equal(part.mpn, 'IF290-112-1');
+  assert.equal(part.price, 44.99);
+  assert.equal(part.priceCurrency, 'USD');
+  assert.equal(part.inStock, true);
+  assert.equal(part.availability, 'In Stock');
+  assert.equal(part.ratingValue, 4.8);
+  assert.equal(part.reviewCount, 42);
+  assert.deepEqual(part.compatibleDevices, ['HP Pavilion 15', 'HP 250 G7']);
+  assert.equal(part.description, 'Replacement lithium-ion laptop battery.');
+});
