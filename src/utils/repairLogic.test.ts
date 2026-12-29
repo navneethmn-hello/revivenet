@@ -26,6 +26,8 @@ import {
   validateSparePartListing,
   matchProvidersWeighted,
   encodeGeohash,
+  geohashBoundsForRadius,
+  roundCoordinates2Decimals,
   roundCoordinates500m,
   computeHaversineKm,
   filterProvidersForMap,
@@ -38,6 +40,12 @@ import {
   normalizeIfixitGuideSummary,
   normalizeIfixitGuideDetail,
   extractIfixitProductJsonLd,
+  isValidPartTransition,
+  normalizeNominatimResults,
+  createThrottledRunner,
+  geohashQueryRangesForRadius,
+  parseAndValidateImageDataUrl,
+  isOfflineGuideSafe,
 } from './repairLogic';
 import { MOCK_TECHNICIANS, MOCK_PARTS_INVENTORY } from './repairDatabase';
 import type { RepairTicket, SparePart } from '../types';
@@ -62,6 +70,7 @@ test('Cost-benefit engine applies 0.4 and 0.7 thresholds accurately', () => {
   assert.equal(getCostBenefitRecommendation(0.39), 'Repair');
   assert.equal(getCostBenefitRecommendation(0.4), 'Consider');
   assert.equal(getCostBenefitRecommendation(0.7), 'Consider');
+  assert.equal(getCostBenefitRecommendation(0.71), 'Replace');
   assert.equal(getCostBenefitRecommendation(0.75), 'Replace');
 });
 
@@ -190,9 +199,15 @@ test('Geohash accuracy & exact location hidden before acceptance', () => {
   const gh = encodeGeohash(lat, lng, 6);
   assert.equal(gh.length, 6);
 
-  const rounded = roundCoordinates500m(lat, lng);
+  const rounded = roundCoordinates2Decimals(lat, lng);
+  assert.equal(rounded.lat, 12.97);
+  assert.equal(rounded.lng, 77.64);
+  assert.deepEqual(roundCoordinates500m(lat, lng), rounded);
   const offsetKm = computeHaversineKm(lat, lng, rounded.lat, rounded.lng);
-  assert.ok(offsetKm <= 0.6, `Expected rounded coordinate within 0.6 km, got ${offsetKm}`);
+  assert.ok(offsetKm <= 1.2, `Expected 2-decimal rounded coordinate within 1.2 km, got ${offsetKm}`);
+  const bounds = geohashBoundsForRadius(lat, lng, 5);
+  assert.ok(bounds.end > bounds.start);
+  assert.equal(bounds.precision, 5);
   assert.equal(isWithinRadiusKm(lat, lng, 12.978, 77.645, 2), true);
   assert.equal(isWithinRadiusKm(lat, lng, 13.2, 77.9, 5), false);
 
@@ -609,3 +624,109 @@ test('iFixit API 2.0: normalizes guide summaries, step details, and Product JSON
   assert.deepEqual(part.compatibleDevices, ['HP Pavilion 15', 'HP 250 G7']);
   assert.equal(part.description, 'Replacement lithium-ion laptop battery.');
 });
+
+test('Part lifecycle state machine accepts valid transitions and rejects invalid ones', () => {
+  // Valid transitions
+  assert.equal(isValidPartTransition('available', 'reserved'), true);
+  assert.equal(isValidPartTransition('available', 'withdrawn'), true);
+  assert.equal(isValidPartTransition('reserved', 'approved'), true);
+  assert.equal(isValidPartTransition('reserved', 'released'), true);
+  assert.equal(isValidPartTransition('approved', 'collected'), true);
+  assert.equal(isValidPartTransition('approved', 'released'), true);
+  assert.equal(isValidPartTransition('released', 'available'), true);
+
+  // Invalid transitions
+  assert.equal(isValidPartTransition('available', 'collected'), false);
+  assert.equal(isValidPartTransition('available', 'approved'), false);
+  assert.equal(isValidPartTransition('reserved', 'collected'), false);
+  assert.equal(isValidPartTransition('collected', 'available'), false);
+  assert.equal(isValidPartTransition('collected', 'released'), false);
+  assert.equal(isValidPartTransition('removed', 'available'), false);
+});
+
+test('Nominatim normalization filters invalid entries and throttle enforces minimum spacing', async () => {
+  const normalized = normalizeNominatimResults(
+    [
+      { place_id: 101, display_name: 'Indiranagar, Bengaluru, India', lat: '12.9716', lon: '77.6412' },
+      { place_id: 102, display_name: 'Invalid lat', lat: '999', lon: '77.6' },
+      { place_id: 103, display_name: 'Missing coords' },
+      null,
+    ],
+    'Indiranagar'
+  );
+  assert.equal(normalized.length, 1);
+  assert.equal(normalized[0].placeId, '101');
+  assert.equal(normalized[0].lat, 12.9716);
+  assert.equal(normalized[0].lng, 77.6412);
+  assert.equal(normalizeNominatimResults({ not: 'array' }).length, 0);
+
+  const runThrottled = createThrottledRunner(40);
+  const timestamps: number[] = [];
+  await Promise.all([
+    runThrottled(async () => { timestamps.push(Date.now()); return 1; }),
+    runThrottled(async () => { timestamps.push(Date.now()); return 2; }),
+    runThrottled(async () => { timestamps.push(Date.now()); return 3; }),
+  ]);
+  assert.equal(timestamps.length, 3);
+  assert.ok(timestamps[1] - timestamps[0] >= 30, `Expected >=30ms gap, got ${timestamps[1] - timestamps[0]}ms`);
+  assert.ok(timestamps[2] - timestamps[1] >= 30, `Expected >=30ms gap, got ${timestamps[2] - timestamps[1]}ms`);
+});
+
+test('geohashQueryRangesForRadius returns sorted deduplicated neighbor cell bounds covering center', () => {
+  const lat = 12.9716;
+  const lng = 77.6412;
+  const ranges = geohashQueryRangesForRadius(lat, lng, 10);
+  assert.ok(ranges.length >= 1 && ranges.length <= 9, `Expected 1..9 cells, got ${ranges.length}`);
+  const centerPrefix = encodeGeohash(lat, lng, ranges[0].prefix.length);
+  assert.ok(
+    ranges.some((r) => r.prefix === centerPrefix),
+    `Expected center prefix ${centerPrefix} in ${ranges.map((r) => r.prefix).join(',')}`
+  );
+  const seen = new Set<string>();
+  for (let i = 0; i < ranges.length; i++) {
+    assert.ok(ranges[i].end > ranges[i].start);
+    assert.ok(!seen.has(ranges[i].prefix), 'Prefixes must be deduplicated');
+    seen.add(ranges[i].prefix);
+    if (i > 0) {
+      assert.ok(ranges[i - 1].start <= ranges[i].start, 'Ranges should be sorted by start');
+    }
+  }
+});
+
+test('parseAndValidateImageDataUrl enforces MIME allowlist, magic bytes, and size limits', () => {
+  // Valid 1x1 PNG
+  const validPng =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const pngResult = parseAndValidateImageDataUrl(validPng);
+  assert.equal(pngResult.valid, true);
+  assert.equal(pngResult.mimeType, 'image/png');
+  assert.ok((pngResult.byteLength || 0) > 0);
+
+  // Valid JPEG prefix
+  const validJpeg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2w==';
+  assert.equal(parseAndValidateImageDataUrl(validJpeg).valid, true);
+
+  // Valid WEBP prefix
+  const validWebp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+  assert.equal(parseAndValidateImageDataUrl(validWebp).valid, true);
+
+  // Reject SVG / HTML / wrong MIME
+  assert.equal(parseAndValidateImageDataUrl('data:image/svg+xml;base64,PHN2Zz4=').valid, false);
+  // Reject spoofed magic bytes (claiming PNG with non-PNG bytes)
+  assert.equal(parseAndValidateImageDataUrl('data:image/png;base64,aGVsbG8gd29ybGQ=').valid, false);
+  // Reject malformed strings
+  assert.equal(parseAndValidateImageDataUrl('https://example.com/photo.png').valid, false);
+  // Reject oversized > 2 MB payload
+  const hugePayload = 'data:image/jpeg;base64,/9j/' + 'A'.repeat(3_000_000);
+  assert.equal(parseAndValidateImageDataUrl(hugePayload).valid, false);
+});
+
+test('isOfflineGuideSafe blocks lethal-voltage appliances and allows safe DIY guides', () => {
+  assert.equal(isOfflineGuideSafe('Microwave Magnetron Replacement', 'microwave'), false);
+  assert.equal(isOfflineGuideSafe('Geyser Immersion Heater Repair', 'geyser'), false);
+  assert.equal(isOfflineGuideSafe('Discharging HV Capacitor safely'), false);
+  assert.equal(isOfflineGuideSafe('Ceiling Fan 2.5uF Capacitor Swap', 'ceiling_fan'), true);
+  assert.equal(isOfflineGuideSafe('HP Laptop Battery Replacement'), true);
+});
+
+

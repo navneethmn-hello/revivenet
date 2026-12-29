@@ -1,8 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import {defineConfig} from 'vite';
-
+import { defineConfig } from 'vite';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -15,18 +14,20 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
-    define: {
-      'import.meta.env.VITE_GOOGLE_MAPS_API_KEY': JSON.stringify(
-        process.env.VITE_GOOGLE_MAPS_API_KEY ||
-        process.env.GOOGLE_MAPS_WEB_API_KEY ||
-        process.env.GOOGLE_MAPS_API_KEY ||
-        ''
-      ),
-      'import.meta.env.VITE_GOOGLE_MAPS_MAP_ID': JSON.stringify(
-        process.env.VITE_GOOGLE_MAPS_MAP_ID ||
-        process.env.GOOGLE_MAPS_MAP_ID ||
-        'DEMO_MAP_ID'
-      ),
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('leaflet')) return 'vendor-leaflet';
+            if (id.includes('firebase')) return 'vendor-firebase';
+            if (id.includes('framer-motion') || id.includes('/motion/')) return 'vendor-motion';
+            if (id.includes('lucide-react')) return 'vendor-icons';
+            if (id.includes('react-dom') || id.includes('/react/')) return 'vendor-react';
+            return undefined;
+          },
+        },
+      },
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

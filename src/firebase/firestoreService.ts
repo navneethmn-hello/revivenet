@@ -1,10 +1,16 @@
 import {
   collection,
   doc,
+  endAt,
   getDocs,
   getDoc,
+  limit,
+  orderBy,
+  query,
   setDoc,
+  startAt,
   updateDoc,
+  where,
   onSnapshot,
   runTransaction,
 } from 'firebase/firestore';
@@ -28,13 +34,67 @@ import {
 } from '../types';
 import { DIY_GUIDES, MOCK_PARTS_INVENTORY, MOCK_TECHNICIANS } from '../utils/repairDatabase';
 import {
+  computeHaversineKm,
   computeSha256Hex,
   DEFAULT_ADMIN_CONFIG,
   encodeGeohash,
+  geohashQueryRangesForRadius,
   generateCanonicalPassportString,
   isValidStateTransition,
-  roundCoordinates500m,
+  roundCoordinates2Decimals,
 } from '../utils/repairLogic';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error:', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
 
 export const REPAIR_REQUESTS_COL = 'repairRequests';
 export const SPARE_PARTS_COL = 'spareParts';
@@ -87,10 +147,17 @@ export async function seedInitialFirestoreData(seedTickets: RepairTicket[]) {
   }
 
   try {
-    const snap = await getDocs(collection(db, REPAIR_REQUESTS_COL));
+    // Fast sentinel check avoids scanning full collections on every login
+    const seedMetaRef = doc(db, CONFIG_COL, 'seed_meta');
+    const seedMetaSnap = await getDoc(seedMetaRef);
+    if (seedMetaSnap.exists() && seedMetaSnap.data()?.initialized === true) {
+      return;
+    }
+
+    const snap = await getDocs(query(collection(db, REPAIR_REQUESTS_COL), limit(1)));
     if (snap.empty) {
       for (const t of seedTickets) {
-        const coords = roundCoordinates500m(t.lat || 12.9279, t.lng || 77.6762);
+        const coords = roundCoordinates2Decimals(t.lat || 12.9279, t.lng || 77.6762);
         await setDoc(doc(db, REPAIR_REQUESTS_COL, t.id), {
           ...t,
           consumerAddress: t.locality || 'Bellandur, Bengaluru',
@@ -105,7 +172,7 @@ export async function seedInitialFirestoreData(seedTickets: RepairTicket[]) {
       }
     }
 
-    const partsSnap = await getDocs(collection(db, SPARE_PARTS_COL));
+    const partsSnap = await getDocs(query(collection(db, SPARE_PARTS_COL), limit(1)));
     if (partsSnap.empty) {
       for (const p of MOCK_PARTS_INVENTORY) {
         await setDoc(doc(db, SPARE_PARTS_COL, p.id), {
@@ -116,12 +183,16 @@ export async function seedInitialFirestoreData(seedTickets: RepairTicket[]) {
           availability: 'available',
           availableQuantity: p.inStockCount,
           reservedQuantity: 0,
+          geohash:
+            typeof p.lat === 'number' && typeof p.lng === 'number'
+              ? encodeGeohash(p.lat, p.lng, 6)
+              : undefined,
           createdAt: new Date().toISOString(),
         });
       }
     }
 
-    const volsSnap = await getDocs(collection(db, VOLUNTEERS_COL));
+    const volsSnap = await getDocs(query(collection(db, VOLUNTEERS_COL), limit(1)));
     if (volsSnap.empty) {
       for (const v of MOCK_TECHNICIANS) {
         const providerPayload = {
@@ -141,6 +212,12 @@ export async function seedInitialFirestoreData(seedTickets: RepairTicket[]) {
         await setDoc(doc(db, VOLUNTEERS_COL, v.id), providerPayload);
       }
     }
+
+    try {
+      await setDoc(seedMetaRef, { initialized: true, updatedAt: new Date().toISOString() }, { merge: true });
+    } catch {
+      // Non-admin accounts may not write /config/seed_meta; rules safely reject it
+    }
   } catch (error) {
     console.warn('Initial Firestore seeding skipped:', error);
   }
@@ -152,9 +229,12 @@ export function subscribeToRepairRequests(
   ownerIdFilter?: string
 ) {
   const colRef = collection(db, REPAIR_REQUESTS_COL);
+  const q = ownerIdFilter
+    ? query(colRef, where('ownerId', '==', ownerIdFilter), limit(100))
+    : query(colRef, limit(100));
 
   return onSnapshot(
-    colRef,
+    q,
     (snapshot) => {
       const tickets: RepairTicket[] = [];
       snapshot.forEach((docSnap) => {
@@ -305,7 +385,7 @@ export async function createFirestoreRepairRequest(
     ticket.locality ||
     ticket.consumerAddress?.split(',').slice(-2).join(',').trim() ||
     'Bengaluru';
-  const rounded = roundCoordinates500m(ticket.lat || 12.9716, ticket.lng || 77.5946);
+  const rounded = roundCoordinates2Decimals(ticket.lat || 12.9716, ticket.lng || 77.5946);
   const now = new Date().toISOString();
 
   // Keep parent document free of exact street address & phone before offer acceptance
@@ -595,10 +675,10 @@ export function subscribeToSpareParts(
   callback: (parts: SparePart[]) => void,
   onError?: (errMsg: string) => void
 ) {
-  const colRef = collection(db, SPARE_PARTS_COL);
+  const q = query(collection(db, SPARE_PARTS_COL), limit(100));
 
   return onSnapshot(
-    colRef,
+    q,
     (snapshot) => {
       const parts: SparePart[] = [];
       snapshot.forEach((docSnap) => {
@@ -641,6 +721,10 @@ export function subscribeToSpareParts(
 
 export async function addFirestoreSparePart(part: Omit<SparePart, 'id'>, ownerId: string) {
   const newId = `part_${Date.now()}`;
+  const rounded =
+    typeof part.lat === 'number' && typeof part.lng === 'number'
+      ? roundCoordinates2Decimals(part.lat, part.lng)
+      : null;
   const payload = {
     ...part,
     partId: newId,
@@ -649,6 +733,7 @@ export async function addFirestoreSparePart(part: Omit<SparePart, 'id'>, ownerId
     availability: 'available',
     availableQuantity: part.inStockCount,
     reservedQuantity: 0,
+    ...(rounded ? { geohash: encodeGeohash(rounded.lat, rounded.lng, 6) } : {}),
     createdAt: new Date().toISOString(),
   };
 
@@ -656,7 +741,7 @@ export async function addFirestoreSparePart(part: Omit<SparePart, 'id'>, ownerId
     try {
       await setDoc(doc(db, SPARE_PARTS_COL, newId), payload);
     } catch (error) {
-      console.warn('Could not save spare part to Firestore:', error);
+      handleFirestoreError(error, OperationType.CREATE, `${SPARE_PARTS_COL}/${newId}`);
     }
   }
   return { ...payload, id: newId } as SparePart;
@@ -766,57 +851,60 @@ export async function releaseFirestoreSparePartAtomic(
   }
 }
 
+function mapVolunteerDocToTechnician(docSnapId: string, data: Record<string, any>): Technician {
+  return {
+    id: docSnapId,
+    name: data.name || 'Volunteer Fixer',
+    businessName: data.businessName || '',
+    tier: data.tier || 'volunteer',
+    tierLabel:
+      data.tierLabel ||
+      (data.tier === 'volunteer'
+        ? 'Community Volunteer / Hobbyist'
+        : data.tier === 'repair_cafe'
+        ? 'NGO / Community Repair Cafe'
+        : 'Independent Local Pro'),
+    rating: typeof data.rating === 'number' ? data.rating : 5.0,
+    reviewsCount: typeof data.reviewsCount === 'number' ? data.reviewsCount : 1,
+    skills: data.skills || data.supportedCategories || ['climate_airflow', 'kitchen_electronics'],
+    skillTags: data.skillTags || [],
+    tools: data.tools || [],
+    repairModes: data.repairModes || ['drop_off', 'home_visit'],
+    distanceKm: typeof data.distanceKm === 'number' ? data.distanceKm : 1.5,
+    address: data.address || 'Bengaluru',
+    geohash: data.geohash,
+    serviceRadiusKm: data.serviceRadiusKm || 15,
+    baseFee: typeof data.baseFee === 'number' ? data.baseFee : 0,
+    phone: data.phone || '',
+    badge: data.badge || (data.tier === 'volunteer' ? 'Free / Barter Labor' : 'Certified Pro'),
+    verified: data.verified ?? data.verificationStatus === 'verified',
+    verificationStatus: data.verificationStatus || (data.verified ? 'verified' : 'pending'),
+    verificationLevel: data.verificationLevel || 'identity_skill',
+    electricallyQualified: Boolean(data.electricallyQualified ?? data.tier === 'independent_pro'),
+    active: data.active ?? true,
+    paused: Boolean(data.paused),
+    availability: data.availability || 'Available Today',
+    lat: typeof data.lat === 'number' ? data.lat : 12.9716,
+    lng: typeof data.lng === 'number' ? data.lng : 77.6412,
+    evidenceDocs: data.evidenceDocs || [],
+    completedRepairs: data.completedRepairs ?? data.reviewsCount ?? 0,
+    createdAt: data.createdAt,
+    updatedAt: data.updatedAt,
+  };
+}
+
 export function subscribeToVolunteerProfiles(
   callback: (volunteers: Technician[]) => void,
   onError?: (errMsg: string) => void
 ) {
-  const colRef = collection(db, VOLUNTEERS_COL);
+  const q = query(collection(db, VOLUNTEERS_COL), limit(100));
 
   return onSnapshot(
-    colRef,
+    q,
     (snapshot) => {
       const volunteers: Technician[] = [];
       snapshot.forEach((docSnap) => {
-        const data = docSnap.data();
-        volunteers.push({
-          id: docSnap.id,
-          name: data.name || 'Volunteer Fixer',
-          businessName: data.businessName || '',
-          tier: data.tier || 'volunteer',
-          tierLabel:
-            data.tierLabel ||
-            (data.tier === 'volunteer'
-              ? 'Community Volunteer / Hobbyist'
-              : data.tier === 'repair_cafe'
-              ? 'NGO / Community Repair Cafe'
-              : 'Independent Local Pro'),
-          rating: typeof data.rating === 'number' ? data.rating : 5.0,
-          reviewsCount: typeof data.reviewsCount === 'number' ? data.reviewsCount : 1,
-          skills: data.skills || data.supportedCategories || ['climate_airflow', 'kitchen_electronics'],
-          skillTags: data.skillTags || [],
-          tools: data.tools || [],
-          repairModes: data.repairModes || ['drop_off', 'home_visit'],
-          distanceKm: typeof data.distanceKm === 'number' ? data.distanceKm : 1.5,
-          address: data.address || 'Bengaluru',
-          geohash: data.geohash,
-          serviceRadiusKm: data.serviceRadiusKm || 15,
-          baseFee: typeof data.baseFee === 'number' ? data.baseFee : 0,
-          phone: data.phone || '',
-          badge: data.badge || (data.tier === 'volunteer' ? 'Free / Barter Labor' : 'Certified Pro'),
-          verified: data.verified ?? data.verificationStatus === 'verified',
-          verificationStatus: data.verificationStatus || (data.verified ? 'verified' : 'pending'),
-          verificationLevel: data.verificationLevel || 'identity_skill',
-          electricallyQualified: Boolean(data.electricallyQualified ?? data.tier === 'independent_pro'),
-          active: data.active ?? true,
-          paused: Boolean(data.paused),
-          availability: data.availability || 'Available Today',
-          lat: typeof data.lat === 'number' ? data.lat : 12.9716,
-          lng: typeof data.lng === 'number' ? data.lng : 77.6412,
-          evidenceDocs: data.evidenceDocs || [],
-          completedRepairs: data.completedRepairs ?? data.reviewsCount ?? 0,
-          createdAt: data.createdAt,
-          updatedAt: data.updatedAt,
-        });
+        volunteers.push(mapVolunteerDocToTechnician(docSnap.id, docSnap.data()));
       });
       callback(volunteers);
     },
@@ -825,6 +913,72 @@ export function subscribeToVolunteerProfiles(
       if (onError) onError(error?.message || 'Failed to load providers');
     }
   );
+}
+
+/**
+ * Live geohash-bounded Firestore subscription for map views.
+ * Queries only the 3x3 geohash cells covering (lat, lng, radiusKm) with per-cell limits,
+ * merges matching providers in memory, and filters accurately via haversine distance.
+ */
+export function subscribeToProvidersInBounds(
+  lat: number,
+  lng: number,
+  radiusKm: number,
+  callback: (providers: Array<Technician & { distanceKm: number }>, meta: { cellCount: number; docCount: number }) => void,
+  onError?: (errMsg: string) => void
+): () => void {
+  const ranges = geohashQueryRangesForRadius(lat, lng, radiusKm);
+  const bucketMap = new Map<string, Map<string, Technician>>();
+  const unsubs: Array<() => void> = [];
+
+  const emitMerged = () => {
+    const merged = new Map<string, Technician>();
+    bucketMap.forEach((cellDocs) => {
+      cellDocs.forEach((tech, id) => {
+        merged.set(id, tech);
+      });
+    });
+
+    const filtered = Array.from(merged.values())
+      .map((tech) => ({
+        ...tech,
+        distanceKm: computeHaversineKm(lat, lng, tech.lat, tech.lng),
+      }))
+      .filter((tech) => tech.distanceKm <= radiusKm)
+      .sort((a, b) => a.distanceKm - b.distanceKm);
+
+    callback(filtered, { cellCount: ranges.length, docCount: merged.size });
+  };
+
+  ranges.forEach((range) => {
+    const q = query(
+      collection(db, VOLUNTEERS_COL),
+      orderBy('geohash'),
+      startAt(range.start),
+      endAt(range.end),
+      limit(40)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snapshot) => {
+        const cellDocs = new Map<string, Technician>();
+        snapshot.forEach((docSnap) => {
+          cellDocs.set(docSnap.id, mapVolunteerDocToTechnician(docSnap.id, docSnap.data()));
+        });
+        bucketMap.set(range.prefix, cellDocs);
+        emitMerged();
+      },
+      (error) => {
+        console.warn(`Firestore geohash cell ${range.prefix} listener warning:`, error?.message);
+        if (onError) onError(error?.message || 'Unable to query nearby map providers');
+      }
+    );
+    unsubs.push(unsub);
+  });
+
+  return () => {
+    unsubs.forEach((unsub) => unsub());
+  };
 }
 
 export async function registerFirestoreVolunteerProfile(
@@ -926,8 +1080,9 @@ export function subscribeToNotifications(uid: string, callback: (items: AppNotif
   if (!auth.currentUser || !uid) {
     return () => {};
   }
+  const q = query(collection(db, NOTIFICATIONS_COL, uid, 'items'), limit(50));
   return onSnapshot(
-    collection(db, NOTIFICATIONS_COL, uid, 'items'),
+    q,
     (snap) => {
       const list: AppNotification[] = [];
       snap.forEach((d) => list.push({ id: d.id, ...(d.data() as Omit<AppNotification, 'id'>) }));

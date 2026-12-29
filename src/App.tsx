@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { MotionConfig, motion } from 'motion/react';
 import { ApplianceItem, RepairTicket } from './types';
 import { useAppStore } from './utils/store';
 import { APPLIANCES_DATABASE } from './utils/repairDatabase';
@@ -7,22 +8,55 @@ import { Navbar } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
 import { ServiceSilosGrid } from './components/ServiceSilosGrid';
 import { DiagnosticWizard } from './components/DiagnosticWizard';
-import { RepairabilityHub } from './components/RepairabilityHub';
-import { DIYLibrary } from './components/DIYLibrary';
-import { LocalFixerMap } from './components/LocalFixerMap';
-import { ConsumerLogbook, PassportVerifyPage } from './components/ConsumerLogbook';
-import { FixerPortal } from './components/FixerPortal';
-import { SparePartsExchange } from './components/SparePartsExchange';
-import { AdminConsole } from './components/AdminConsole';
-import { VolunteerNetwork } from './components/VolunteerNetwork';
-import { AuthPage } from './components/AuthPage';
-import { RepairRequestDetail } from './components/RepairRequestDetail';
-import { DashboardView } from './components/DashboardView';
-import { ImpactPage } from './components/ImpactPage';
-import { SettingsPage } from './components/SettingsPage';
 import { Footer } from './components/Footer';
 import { PWAInstallBanner } from './components/PWAInstallBanner';
 import { AuthProvider, useAuth } from './firebase/authContext';
+
+const RepairabilityHub = lazy(() =>
+  import('./components/RepairabilityHub').then((m) => ({ default: m.RepairabilityHub }))
+);
+const DIYLibrary = lazy(() =>
+  import('./components/DIYLibrary').then((m) => ({ default: m.DIYLibrary }))
+);
+const LocalFixerMap = lazy(() =>
+  import('./components/LocalFixerMap').then((m) => ({ default: m.LocalFixerMap }))
+);
+const ConsumerLogbook = lazy(() =>
+  import('./components/ConsumerLogbook').then((m) => ({ default: m.ConsumerLogbook }))
+);
+const PassportVerifyPage = lazy(() =>
+  import('./components/ConsumerLogbook').then((m) => ({ default: m.PassportVerifyPage }))
+);
+const FixerPortal = lazy(() =>
+  import('./components/FixerPortal').then((m) => ({ default: m.FixerPortal }))
+);
+const SparePartsExchange = lazy(() =>
+  import('./components/SparePartsExchange').then((m) => ({ default: m.SparePartsExchange }))
+);
+const AdminConsole = lazy(() =>
+  import('./components/AdminConsole').then((m) => ({ default: m.AdminConsole }))
+);
+const VolunteerNetwork = lazy(() =>
+  import('./components/VolunteerNetwork').then((m) => ({ default: m.VolunteerNetwork }))
+);
+const AuthPage = lazy(() =>
+  import('./components/AuthPage').then((m) => ({ default: m.AuthPage }))
+);
+const RepairRequestDetail = lazy(() =>
+  import('./components/RepairRequestDetail').then((m) => ({ default: m.RepairRequestDetail }))
+);
+const DashboardView = lazy(() =>
+  import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const ImpactPage = lazy(() =>
+  import('./components/ImpactPage').then((m) => ({ default: m.ImpactPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./components/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const NotFound = lazy(() =>
+  import('./components/NotFound').then((m) => ({ default: m.NotFound }))
+);
 import {
   ArrowRight,
   CheckCircle2,
@@ -91,13 +125,6 @@ function AppContent() {
     message: string;
     ticket: RepairTicket;
   } | null>(null);
-  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
-
-  useEffect(() => {
-    const handleQuota = () => setGmpQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', handleQuota);
-    return () => window.removeEventListener('gmp-quota-exceeded', handleQuota);
-  }, []);
 
   // Sec 4: Protected Route Auth Guard — redirect signed-out visitors to /login?next=<path>
   const requiresAuth = PROTECTED_VIEWS.has(route.view);
@@ -148,23 +175,6 @@ function AppContent() {
 
   return (
     <div className="min-h-screen bg-white text-black flex flex-col selection:bg-black selection:text-[#ffe17c]">
-      {gmpQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
-
       <PWAInstallBanner />
 
       <Navbar
@@ -242,7 +252,22 @@ function AppContent() {
             </div>
           </div>
         ) : (
-          <>
+          <motion.div
+            key={`${route.view}:${route.paramId || ''}`}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.25, ease: 'easeOut' }}
+          >
+          <Suspense
+            fallback={
+              <div className="py-16 bg-[#f4f4f5] min-h-[70vh] px-4">
+                <div className="max-w-5xl mx-auto space-y-4">
+                  <div className="h-10 w-56 bg-white border-2 border-black rounded-xl" />
+                  <div className="h-64 w-full bg-white border-2 border-black rounded-2xl" />
+                </div>
+              </div>
+            }
+          >
             {/* PUBLIC: HOME */}
             {route.view === 'home' && (
               <div>
@@ -762,7 +787,11 @@ function AppContent() {
             {(route.view === 'login' || route.view === 'signup') && (
               <AuthPage mode={route.view} nextPath={route.query.get('next')} />
             )}
-          </>
+
+            {/* 404 NOT FOUND */}
+            {route.view === 'not_found' && <NotFound path={route.path} />}
+          </Suspense>
+          </motion.div>
         )}
       </main>
 
@@ -793,8 +822,10 @@ function AppContent() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <AppContent />
-    </AuthProvider>
+    <MotionConfig reducedMotion="user">
+      <AuthProvider>
+        <AppContent />
+      </AuthProvider>
+    </MotionConfig>
   );
 }

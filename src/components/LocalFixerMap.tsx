@@ -1,9 +1,17 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import { motion, AnimatePresence } from 'motion/react';
 import { Technician, ProviderTier, ApplianceCategory } from '../types';
 import { MOCK_TECHNICIANS, CATEGORIES_CONFIG } from '../utils/repairDatabase';
-import { computeHaversineKm, filterProvidersForMap } from '../utils/repairLogic';
+import {
+  computeHaversineKm,
+  filterProvidersForMap,
+  OSM_ATTRIBUTION,
+  OSM_TILE_URL,
+  roundCoordinates2Decimals,
+} from '../utils/repairLogic';
+import { subscribeToProvidersInBounds } from '../firebase/firestoreService';
 import {
   Star,
   Phone,
@@ -60,7 +68,7 @@ const OsmSearchBox: React.FC<{
     const timer = window.setTimeout(async () => {
       setSearching(true);
       try {
-        const res = await fetch(`/api/osm/search?q=${encodeURIComponent(query)}`);
+        const res = await fetch(`/api/geo/search?q=${encodeURIComponent(query)}`);
         const json = await res.json();
         if (!cancelled && json?.ok && Array.isArray(json.data)) {
           setPredictions(json.data);
@@ -70,7 +78,7 @@ const OsmSearchBox: React.FC<{
       } finally {
         if (!cancelled) setSearching(false);
       }
-    }, 350);
+    }, 500);
 
     return () => {
       cancelled = true;
@@ -193,6 +201,8 @@ export const LocalFixerMap: React.FC<LocalFixerMapProps> = ({
   const [travelTimes, setTravelTimes] = useState<Record<string, { minutes: number; approx: boolean }>>({});
   const [showExternalShops, setShowExternalShops] = useState(false);
   const [externalShops, setExternalShops] = useState<ExternalShop[]>([]);
+  const [boundedTechs, setBoundedTechs] = useState<Technician[] | null>(null);
+  const [boundsError, setBoundsError] = useState<string | null>(null);
 
   // Leaflet instance refs
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -242,14 +252,51 @@ export const LocalFixerMap: React.FC<LocalFixerMapProps> = ({
     requestCurrentLocation();
   }, [requestCurrentLocation]);
 
+  // Geohash-bounded live Firestore subscription for map viewport center & radius
+  useEffect(() => {
+    let active = true;
+    setBoundsError(null);
+    const unsub = subscribeToProvidersInBounds(
+      userLocation.lat,
+      userLocation.lng,
+      maxDistance,
+      (providers, meta) => {
+        if (!active) return;
+        // Fall back smoothly to passed directory prop if Firestore has no geohash-indexed docs yet
+        if (meta.docCount > 0) {
+          setBoundedTechs(providers);
+        } else {
+          setBoundedTechs(null);
+        }
+      },
+      (errMsg) => {
+        if (!active) return;
+        setBoundedTechs(null);
+        setBoundsError(errMsg);
+      }
+    );
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [userLocation.lat, userLocation.lng, maxDistance]);
+
+  const effectiveSourceTechs = useMemo(() => {
+    if (boundedTechs && boundedTechs.length > 0) {
+      // Merge with non-overlapping fallback entries outside Firestore query only if none returned
+      return boundedTechs;
+    }
+    return technicians;
+  }, [boundedTechs, technicians]);
+
   // Verified active non-paused providers with distance
   const techsWithLiveDistance = useMemo(() => {
     return filterProvidersForMap(technicians, userLocation, 9999, 'all', 'all');
   }, [technicians, userLocation]);
 
   const filteredTechs = useMemo(() => {
-    return filterProvidersForMap(technicians, userLocation, maxDistance, selectedTier, selectedCategory);
-  }, [technicians, userLocation, maxDistance, selectedTier, selectedCategory]);
+    return filterProvidersForMap(effectiveSourceTechs, userLocation, maxDistance, selectedTier, selectedCategory);
+  }, [effectiveSourceTechs, userLocation, maxDistance, selectedTier, selectedCategory]);
 
   // Clear stale popup/selection when shrinking radius hides that provider
   useEffect(() => {
@@ -335,8 +382,8 @@ export const LocalFixerMap: React.FC<LocalFixerMapProps> = ({
       zoomControl: true,
     });
 
-    const tileLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
+    const tileLayer = L.tileLayer(OSM_TILE_URL, {
+      attribution: OSM_ATTRIBUTION,
       maxZoom: 19,
     });
 
@@ -432,7 +479,8 @@ export const LocalFixerMap: React.FC<LocalFixerMapProps> = ({
       const glyph =
         tech.tier === 'volunteer' ? 'V' : tech.tier === 'repair_cafe' ? 'C' : 'P';
 
-      const marker = L.marker([tech.lat, tech.lng], {
+      const approxPos = roundCoordinates2Decimals(tech.lat, tech.lng);
+      const marker = L.marker([approxPos.lat, approxPos.lng], {
         icon: createPinIcon(pinBackground, isHighlighted, glyph),
         title: `${tech.name} (${tech.tierLabel})`,
         zIndexOffset: isHighlighted ? 400 : 100,
@@ -645,45 +693,55 @@ export const LocalFixerMap: React.FC<LocalFixerMapProps> = ({
                 </button>
               )}
 
-              {tileWarning && (
+              {(tileWarning || boundsError) && (
                 <div className="absolute top-3 right-3 z-[450] px-3 py-1.5 bg-[#ffe17c] border-2 border-black rounded-lg text-[11px] font-bold text-black nb-shadow-sm">
-                  OSM tile server slow — pins &amp; distance filters remain active
+                  {tileWarning
+                    ? 'OSM tile server slow — pins & distance filters remain active'
+                    : 'Live directory sync unavailable — showing cached local providers'}
                 </div>
               )}
 
-              {/* Selected Pin Detail Card Overlay */}
-              {infoWindowTech && (
-                <div className="absolute top-14 right-3 z-[450] w-72 bg-white border-2 border-black rounded-2xl p-3.5 nb-shadow-lg text-black space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-[10px] font-extrabold uppercase px-1.5 py-0.5 bg-[#ffe17c] border border-black rounded inline-block">
-                      {infoWindowTech.tierLabel}
-                    </span>
+              {/* Selected Pin Detail Card (Desktop Overlay / Mobile Bottom Sheet) */}
+              <AnimatePresence>
+                {infoWindowTech && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 16 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: 16 }}
+                    transition={{ duration: 0.22, ease: 'easeOut' }}
+                    className="fixed sm:absolute bottom-20 sm:bottom-auto left-3 right-3 sm:left-auto sm:top-14 sm:right-3 z-[450] sm:w-72 bg-white border-2 border-black rounded-2xl p-3.5 nb-shadow-lg text-black space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-[10px] font-extrabold uppercase px-1.5 py-0.5 bg-[#ffe17c] border border-black rounded inline-block">
+                        {infoWindowTech.tierLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setInfoWindowTech(null)}
+                        aria-label="Close pin details"
+                        className="p-1 rounded hover:bg-neutral-200 min-w-[32px] min-h-[32px] flex items-center justify-center"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="font-extrabold text-sm leading-tight">{infoWindowTech.name}</div>
+                    <div className="text-xs text-neutral-600">{infoWindowTech.address}</div>
+                    <div className="text-xs font-mono font-bold">
+                      {infoWindowTech.distanceKm} km{' '}
+                      {travelTimes[infoWindowTech.id]
+                        ? `· ~${travelTimes[infoWindowTech.id].minutes} min`
+                        : ''}
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setInfoWindowTech(null)}
-                      aria-label="Close pin details"
-                      className="p-0.5 rounded hover:bg-neutral-200"
+                      onClick={() => onSelectFixerForBooking(infoWindowTech)}
+                      className="w-full min-h-[44px] py-2 bg-black text-[#ffe17c] text-xs font-extrabold uppercase rounded-lg nb-btn"
                     >
-                      <X className="w-4 h-4" />
+                      Request Repair
                     </button>
-                  </div>
-                  <div className="font-extrabold text-sm leading-tight">{infoWindowTech.name}</div>
-                  <div className="text-xs text-neutral-600">{infoWindowTech.address}</div>
-                  <div className="text-xs font-mono font-bold">
-                    {infoWindowTech.distanceKm} km{' '}
-                    {travelTimes[infoWindowTech.id]
-                      ? `· ~${travelTimes[infoWindowTech.id].minutes} min`
-                      : ''}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onSelectFixerForBooking(infoWindowTech)}
-                    className="w-full py-2 bg-black text-[#ffe17c] text-xs font-extrabold uppercase rounded-lg nb-btn"
-                  >
-                    Request Repair
-                  </button>
-                </div>
-              )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
 
             {/* Bottom Map Legend Strip (keeps OSM attribution unobstructed) */}
@@ -807,8 +865,9 @@ export const LocalFixerMap: React.FC<LocalFixerMapProps> = ({
                     setActiveTechId(tech.id);
                     setInfoWindowTech(tech);
                     if (mapInstanceRef.current) {
+                      const approxPos = roundCoordinates2Decimals(tech.lat, tech.lng);
                       suppressMoveEndRef.current = true;
-                      mapInstanceRef.current.panTo([tech.lat, tech.lng], { animate: true });
+                      mapInstanceRef.current.panTo([approxPos.lat, approxPos.lng], { animate: true });
                     }
                   }}
                   className={`w-full p-3 text-left rounded-xl border-2 border-black transition-colors flex items-center justify-between text-xs ${

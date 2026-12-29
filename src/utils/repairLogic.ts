@@ -16,6 +16,10 @@ import {
 } from '../types';
 import { APPLIANCES_DATABASE, MOCK_PARTS_INVENTORY, MOCK_TECHNICIANS } from './repairDatabase';
 
+export const OSM_TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+export const OSM_ATTRIBUTION =
+  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors';
+
 export const DEFAULT_ADMIN_CONFIG: AdminPlatformConfig = {
   costThresholds: {
     repairMaxRatio: 0.4,
@@ -108,14 +112,103 @@ export function computeHaversineKm(
 }
 
 /**
- * Rounds coordinates to ~500 m precision (0.0045 deg ≈ 500 m) before acceptance
+ * Rounds coordinates to 2 decimal places (~1 km precision) until booking acceptance.
+ */
+export function roundCoordinates2Decimals(lat: number, lng: number): { lat: number; lng: number } {
+  return {
+    lat: Math.round(lat * 100) / 100,
+    lng: Math.round(lng * 100) / 100,
+  };
+}
+
+/**
+ * Legacy alias preserved for callers; enforces 2-decimal (~1 km) privacy rounding before acceptance.
  */
 export function roundCoordinates500m(lat: number, lng: number): { lat: number; lng: number } {
-  const step = 0.0045;
+  return roundCoordinates2Decimals(lat, lng);
+}
+
+/**
+ * Computes geohash prefix bounds suitable for Firestore range queries covering radiusKm.
+ */
+export function geohashBoundsForRadius(
+  lat: number,
+  lng: number,
+  radiusKm: number
+): { start: string; end: string; precision: number } {
+  const precision = radiusKm <= 2 ? 6 : radiusKm <= 10 ? 5 : 4;
+  const centerPrefix = encodeGeohash(lat, lng, precision);
   return {
-    lat: Math.round((Math.round(lat / step) * step) * 10000) / 10000,
-    lng: Math.round((Math.round(lng / step) * step) * 10000) / 10000,
+    start: centerPrefix,
+    end: `${centerPrefix}\uf8ff`,
+    precision,
   };
+}
+
+function decodeGeohashBox(hash: string): {
+  latMin: number;
+  latMax: number;
+  lngMin: number;
+  lngMax: number;
+} {
+  let evenBit = true;
+  let latMin = -90.0;
+  let latMax = 90.0;
+  let lngMin = -180.0;
+  let lngMax = 180.0;
+
+  for (let i = 0; i < hash.length; i++) {
+    const idx = BASE32.indexOf(hash[i]);
+    if (idx === -1) break;
+    for (let bit = 4; bit >= 0; bit--) {
+      const bitVal = (idx >> bit) & 1;
+      if (evenBit) {
+        const mid = (lngMin + lngMax) / 2;
+        if (bitVal === 1) lngMin = mid;
+        else lngMax = mid;
+      } else {
+        const mid = (latMin + latMax) / 2;
+        if (bitVal === 1) latMin = mid;
+        else latMax = mid;
+      }
+      evenBit = !evenBit;
+    }
+  }
+  return { latMin, latMax, lngMin, lngMax };
+}
+
+/**
+ * Returns deduplicated [start, end] geohash prefix bounds covering the 3x3 cell grid
+ * around (lat, lng) so Firestore range queries never drop providers near cell edges.
+ */
+export function geohashQueryRangesForRadius(
+  lat: number,
+  lng: number,
+  radiusKm: number
+): Array<{ start: string; end: string; prefix: string }> {
+  const precision = radiusKm <= 5 ? 5 : 4;
+  const center = encodeGeohash(lat, lng, precision);
+  const box = decodeGeohashBox(center);
+  const dLat = Math.max(0.001, box.latMax - box.latMin);
+  const dLng = Math.max(0.001, box.lngMax - box.lngMin);
+
+  const prefixes = new Set<string>();
+  for (let row = -1; row <= 1; row++) {
+    for (let col = -1; col <= 1; col++) {
+      const sampleLat = Math.max(-89.9, Math.min(89.9, lat + row * dLat));
+      const rawLng = lng + col * dLng;
+      const sampleLng = ((rawLng + 540) % 360) - 180;
+      prefixes.add(encodeGeohash(sampleLat, sampleLng, precision));
+    }
+  }
+
+  return Array.from(prefixes)
+    .sort()
+    .map((prefix) => ({
+      prefix,
+      start: prefix,
+      end: `${prefix}\uf8ff`,
+    }));
 }
 
 export function isWithinRadiusKm(
@@ -269,7 +362,7 @@ export function redactTicketLocationForViewer(
   const pii = maskCustomerPII(ticket.consumerPhone, ticket.consumerAddress, ticket.locality, false);
   const rounded =
     typeof ticket.lat === 'number' && typeof ticket.lng === 'number'
-      ? roundCoordinates500m(ticket.lat, ticket.lng)
+      ? roundCoordinates2Decimals(ticket.lat, ticket.lng)
       : undefined;
 
   return {
@@ -1718,4 +1811,170 @@ export function extractIfixitProductJsonLd(
   return null;
 }
 
+// ==========================================
+// 11. Spare-Part Lifecycle State Machine (Single Source of Truth)
+// ==========================================
 
+export type PartLifecycleState =
+  | 'available'
+  | 'reserved'
+  | 'approved'
+  | 'collected'
+  | 'released'
+  | 'withdrawn'
+  | 'removed';
+
+export const PART_TRANSITIONS: Record<PartLifecycleState, PartLifecycleState[]> = {
+  available: ['reserved', 'withdrawn', 'removed'],
+  reserved: ['approved', 'released', 'available', 'removed'],
+  approved: ['collected', 'released', 'available', 'removed'],
+  collected: [],
+  released: ['available', 'withdrawn', 'removed'],
+  withdrawn: ['available', 'removed'],
+  removed: [],
+};
+
+export function isValidPartTransition(
+  from: PartLifecycleState,
+  to: PartLifecycleState
+): boolean {
+  const allowed = PART_TRANSITIONS[from];
+  return Array.isArray(allowed) ? allowed.includes(to) : false;
+}
+
+// ==========================================
+// 12. Nominatim Geocoding Normalizer & Outbound Throttle
+// ==========================================
+
+export interface NominatimSearchResult {
+  placeId: string;
+  description: string;
+  lat: number;
+  lng: number;
+}
+
+export function normalizeNominatimResults(
+  raw: unknown,
+  fallbackQuery = ''
+): NominatimSearchResult[] {
+  if (!Array.isArray(raw)) return [];
+  const results: NominatimSearchResult[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Record<string, unknown>;
+    const lat = parseFloat(String(item.lat ?? ''));
+    const lng = parseFloat(String(item.lon ?? item.lng ?? ''));
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) continue;
+    const placeId = String(item.place_id ?? item.placeId ?? `${lat.toFixed(4)}_${lng.toFixed(4)}`);
+    const rawDesc = String(item.display_name ?? item.description ?? fallbackQuery).trim();
+    const description = rawDesc || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+    results.push({ placeId, description, lat, lng });
+  }
+  return results;
+}
+
+/**
+ * Serializes async tasks with at least `minIntervalMs` between task starts (e.g. Nominatim 1 req/s).
+ */
+export function createThrottledRunner(minIntervalMs = 1000) {
+  let queue: Promise<void> = Promise.resolve();
+  let lastStartMs = 0;
+
+  return function run<T>(task: () => Promise<T>): Promise<T> {
+    const resultPromise = new Promise<T>((resolve, reject) => {
+      queue = queue.then(async () => {
+        const elapsed = Date.now() - lastStartMs;
+        const waitMs = Math.max(0, minIntervalMs - elapsed);
+        if (waitMs > 0) {
+          await new Promise((r) => setTimeout(r, waitMs));
+        }
+        lastStartMs = Date.now();
+        try {
+          resolve(await task());
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+    return resultPromise;
+  };
+}
+
+// ==========================================
+// 13. Multimodal Photo Validation & Offline Guide Safety
+// ==========================================
+
+export const ALLOWED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
+
+export const MAX_TRIAGE_PHOTO_BYTES = 2 * 1024 * 1024; // 2 MB
+export const MAX_TRIAGE_PHOTOS = 5;
+
+export interface ParsedImageDataUrl {
+  valid: boolean;
+  mimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
+  base64Data?: string;
+  byteLength?: number;
+  error?: string;
+}
+
+/**
+ * Validates a base64 image data URL for multimodal AI triage.
+ * Enforces MIME allowlist, size limit, and magic-byte header verification.
+ */
+export function parseAndValidateImageDataUrl(raw: unknown): ParsedImageDataUrl {
+  if (typeof raw !== 'string') {
+    return { valid: false, error: 'Photo must be a valid base64 data URL string.' };
+  }
+  const match = raw.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    return { valid: false, error: 'Only base64-encoded JPEG, PNG, or WEBP photos are permitted.' };
+  }
+
+  const mimeType = match[1] as 'image/jpeg' | 'image/png' | 'image/webp';
+  const base64Data = match[2];
+  if (!ALLOWED_IMAGE_MIME_TYPES.has(mimeType)) {
+    return { valid: false, error: 'Unsupported image MIME type.' };
+  }
+
+  const padding = base64Data.endsWith('==') ? 2 : base64Data.endsWith('=') ? 1 : 0;
+  const byteLength = Math.floor((base64Data.length * 3) / 4) - padding;
+  if (byteLength <= 0 || byteLength > MAX_TRIAGE_PHOTO_BYTES) {
+    return { valid: false, error: 'Image exceeds the 2 MB size limit.' };
+  }
+
+  // Verify base64 magic-byte prefix for JPEG, PNG, and WEBP (RIFF....WEBP)
+  const prefix = base64Data.slice(0, 16);
+  if (mimeType === 'image/jpeg' && !prefix.startsWith('/9j/')) {
+    return { valid: false, error: 'Invalid JPEG image signature.' };
+  }
+  if (mimeType === 'image/png' && !prefix.startsWith('iVBORw0KGgo')) {
+    return { valid: false, error: 'Invalid PNG image signature.' };
+  }
+  if (mimeType === 'image/webp' && !prefix.startsWith('UklGR')) {
+    return { valid: false, error: 'Invalid WEBP image signature.' };
+  }
+
+  return {
+    valid: true,
+    mimeType,
+    base64Data,
+    byteLength,
+  };
+}
+
+/**
+ * Ensures hard-gated lethal-voltage guides can never be cached in IndexedDB for offline teardown.
+ */
+export function isOfflineGuideSafe(
+  title: string,
+  applianceId?: string,
+  hardGatedList: string[] = DEFAULT_ADMIN_CONFIG.hardGatedAppliances
+): boolean {
+  const check = checkDiyQuerySafety(title, applianceId, hardGatedList);
+  return !check.blocked;
+}

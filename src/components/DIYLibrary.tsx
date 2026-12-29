@@ -25,7 +25,20 @@ import {
   Wrench,
   ShoppingBag,
   Star,
+  Download,
+  Check,
+  Trash2,
+  WifiOff,
 } from 'lucide-react';
+import {
+  getOfflineGuide,
+  listOfflineGuides,
+  makeCuratedGuideKey,
+  makeIfixitGuideKey,
+  OfflineSavedGuide,
+  removeOfflineGuide,
+  saveGuideOffline,
+} from '../utils/offlineGuidesDb';
 
 interface DIYLibraryProps {
   onSelectAppliance: (appliance: ApplianceItem) => void;
@@ -113,8 +126,85 @@ export const DIYLibrary: React.FC<DIYLibraryProps> = ({
   });
 
   const [unpluggedConfirmed, setUnpluggedConfirmed] = useState(false);
-  const [activeTab, setActiveTab] = useState<'all' | 'safe' | 'locked_hazards'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'safe' | 'locked_hazards' | 'offline_saved'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [offlineGuides, setOfflineGuides] = useState<OfflineSavedGuide[]>([]);
+  const [offlineNotice, setOfflineNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    listOfflineGuides().then(setOfflineGuides);
+  }, []);
+
+  const refreshOfflineGuides = async () => {
+    const items = await listOfflineGuides();
+    setOfflineGuides(items);
+  };
+
+  const showOfflineNotice = (msg: string) => {
+    setOfflineNotice(msg);
+    window.setTimeout(() => {
+      setOfflineNotice((prev) => (prev === msg ? null : prev));
+    }, 3500);
+  };
+
+  const isKeySavedOffline = (key: string) => offlineGuides.some((g) => g.key === key);
+
+  const toggleSaveCuratedOffline = async (guide: DIYGuide) => {
+    const key = makeCuratedGuideKey(guide.id);
+    if (isKeySavedOffline(key)) {
+      await removeOfflineGuide(key);
+      await refreshOfflineGuides();
+      showOfflineNotice(`Removed "${guide.title}" from offline storage.`);
+      return;
+    }
+    const res = await saveGuideOffline(
+      {
+        key,
+        kind: 'curated',
+        title: guide.title,
+        applianceId: guide.applianceId,
+        applianceName: guide.applianceName,
+        difficulty: guide.difficulty,
+        durationLabel: `${guide.durationMinutes} mins`,
+        payload: guide,
+      },
+      platformConfig.hardGatedAppliances
+    );
+    if (!res.saved) {
+      showOfflineNotice(res.reason || 'Safety policy blocked offline save.');
+      return;
+    }
+    await refreshOfflineGuides();
+    showOfflineNotice(`Saved "${guide.title}" for offline access.`);
+  };
+
+  const toggleSaveIfixitOffline = async (guide: IfixitGuideDetail) => {
+    const key = makeIfixitGuideKey(guide.guideId);
+    if (isKeySavedOffline(key)) {
+      await removeOfflineGuide(key);
+      await refreshOfflineGuides();
+      showOfflineNotice(`Removed "${guide.title}" from offline storage.`);
+      return;
+    }
+    const res = await saveGuideOffline(
+      {
+        key,
+        kind: 'ifixit',
+        title: guide.title,
+        applianceName: guide.category || 'iFixit Guide',
+        difficulty: guide.difficulty,
+        durationLabel: guide.timeRequired || `${guide.timeRequiredMinutes} mins`,
+        payload: guide,
+      },
+      platformConfig.hardGatedAppliances
+    );
+    if (!res.saved) {
+      showOfflineNotice(res.reason || 'Safety policy blocked offline save.');
+      return;
+    }
+    await refreshOfflineGuides();
+    showOfflineNotice(`Saved "${guide.title}" for offline access.`);
+  };
 
   // Google Search Grounding state
   const [groundingQuery, setGroundingQuery] = useState('');
@@ -193,7 +283,14 @@ export const DIYLibrary: React.FC<DIYLibraryProps> = ({
       }
       setSelectedIfixitGuide(payload.data);
     } catch (err: any) {
-      setIfixitError(err?.message || 'Unable to load iFixit guide details.');
+      // Seamless offline fallback to IndexedDB
+      const cached = await getOfflineGuide(makeIfixitGuideKey(guideId));
+      if (cached && cached.kind === 'ifixit') {
+        setSelectedIfixitGuide(cached.payload as IfixitGuideDetail);
+        showOfflineNotice('Loaded guide from offline storage.');
+      } else {
+        setIfixitError(err?.message || 'Unable to load iFixit guide details.');
+      }
     } finally {
       setIfixitDetailLoading(false);
     }
@@ -613,6 +710,18 @@ export const DIYLibrary: React.FC<DIYLibraryProps> = ({
             >
               Safety Gated Hazards ({hazardousAppliances.length})
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('offline_saved')}
+              className={`px-3.5 py-2 text-xs font-extrabold rounded-lg border-2 border-black transition-all whitespace-nowrap flex items-center gap-1.5 ${
+                activeTab === 'offline_saved'
+                  ? 'bg-[#171e19] text-[#ffe17c] nb-shadow-sm'
+                  : 'bg-white text-black hover:bg-[#f4f4f5]'
+              }`}
+            >
+              <WifiOff className="w-3.5 h-3.5" />
+              <span>Offline Saved ({offlineGuides.length})</span>
+            </button>
           </div>
 
           <div className="relative w-full sm:w-72">
@@ -627,8 +736,97 @@ export const DIYLibrary: React.FC<DIYLibraryProps> = ({
           </div>
         </div>
 
+        {offlineNotice && (
+          <div
+            role="status"
+            className="mb-6 px-4 py-3 bg-[#171e19] text-[#ffe17c] border-2 border-black rounded-xl text-xs font-extrabold flex items-center justify-between gap-2 nb-shadow-sm"
+          >
+            <span>{offlineNotice}</span>
+            <button
+              type="button"
+              onClick={() => setOfflineNotice(null)}
+              aria-label="Dismiss offline notice"
+              className="p-1 hover:opacity-80"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Offline Saved Guides View */}
+        {activeTab === 'offline_saved' && (
+          <div className="mb-8">
+            {offlineGuides.length === 0 ? (
+              <div className="p-8 bg-white border-2 border-dashed border-black rounded-xl text-center space-y-2">
+                <WifiOff className="w-7 h-7 text-black mx-auto" />
+                <div className="font-display font-extrabold text-base text-black">
+                  No DIY guides saved offline yet
+                </div>
+                <p className="text-xs text-neutral-700 font-medium max-w-md mx-auto">
+                  Tap &ldquo;Save Offline&rdquo; on any safe curated or iFixit guide to cache its steps on this device for repairs without internet.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {offlineGuides.map((saved) => (
+                  <div
+                    key={saved.key}
+                    className="bg-white border-2 border-black rounded-xl p-5 flex flex-col justify-between nb-shadow-sm"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] mb-2">
+                        <span className="px-2 py-0.5 bg-[#b7c6c2] border border-black rounded font-extrabold text-black uppercase">
+                          {saved.kind === 'ifixit' ? 'iFixit · Offline' : 'Curated · Offline'}
+                        </span>
+                        <span className="px-2 py-0.5 bg-[#ffe17c] border border-black rounded font-mono font-extrabold text-black">
+                          {saved.durationLabel}
+                        </span>
+                      </div>
+                      <h3 className="font-display text-lg font-extrabold text-black leading-snug mb-1.5">
+                        {saved.title}
+                      </h3>
+                      <div className="text-xs text-neutral-700 font-bold mb-4">
+                        {saved.applianceName} · {saved.difficulty}
+                      </div>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (saved.kind === 'curated') {
+                            openGuideModal(saved.payload as DIYGuide);
+                          } else {
+                            setIfixitUnpluggedConfirmed(false);
+                            setSelectedIfixitGuide(saved.payload as IfixitGuideDetail);
+                          }
+                        }}
+                        className="nb-btn flex-1 h-10 bg-[#171e19] text-[#ffe17c] text-xs font-extrabold rounded-lg flex items-center justify-center gap-1.5"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span>Open Offline</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${saved.title} from offline storage`}
+                        onClick={async () => {
+                          await removeOfflineGuide(saved.key);
+                          await refreshOfflineGuides();
+                          showOfflineNotice(`Removed "${saved.title}" from offline storage.`);
+                        }}
+                        className="nb-btn h-10 px-3 bg-white hover:bg-[#ffe17c] text-black rounded-lg flex items-center justify-center"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Safety Gated Callout Box */}
-        {activeTab !== 'safe' && (
+        {activeTab !== 'safe' && activeTab !== 'offline_saved' && (
           <div className="bg-[#ffe17c] border-2 border-black rounded-xl p-6 mb-8 nb-shadow-lg">
             <div className="flex items-start gap-4">
               <div className="w-12 h-12 bg-[#171e19] text-[#ffe17c] border-2 border-black rounded-lg flex items-center justify-center shrink-0">
@@ -674,7 +872,7 @@ export const DIYLibrary: React.FC<DIYLibraryProps> = ({
         )}
 
         {/* Guides Grid */}
-        {activeTab !== 'locked_hazards' && (
+        {activeTab !== 'locked_hazards' && activeTab !== 'offline_saved' && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {filteredGuides.map((guide) => (
               <div
@@ -712,14 +910,42 @@ export const DIYLibrary: React.FC<DIYLibraryProps> = ({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => openGuideModal(guide)}
-                  className="nb-btn w-full h-10 bg-[#171e19] text-[#ffe17c] hover:bg-black text-xs font-extrabold rounded-lg flex items-center justify-center gap-2"
-                >
-                  <BookOpen className="w-3.5 h-3.5" />
-                  <span>Open Step-by-Step Guide</span>
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openGuideModal(guide)}
+                    className="nb-btn flex-1 h-10 bg-[#171e19] text-[#ffe17c] hover:bg-black text-xs font-extrabold rounded-lg flex items-center justify-center gap-2"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>Open Guide</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleSaveCuratedOffline(guide)}
+                    aria-label={
+                      isKeySavedOffline(makeCuratedGuideKey(guide.id))
+                        ? `Remove ${guide.title} from offline`
+                        : `Save ${guide.title} offline`
+                    }
+                    className={`nb-btn h-10 px-3 text-xs font-extrabold rounded-lg flex items-center justify-center gap-1 shrink-0 ${
+                      isKeySavedOffline(makeCuratedGuideKey(guide.id))
+                        ? 'bg-[#b7c6c2] text-black'
+                        : 'bg-white text-black hover:bg-[#ffe17c]'
+                    }`}
+                  >
+                    {isKeySavedOffline(makeCuratedGuideKey(guide.id)) ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Saved</span>
+                      </>
+                    ) : (
+                      <>
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Save</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -865,6 +1091,8 @@ export const DIYLibrary: React.FC<DIYLibraryProps> = ({
                         <img
                           src={g.imageUrl}
                           alt={g.title}
+                          width={400}
+                          height={225}
                           className="w-full h-full object-cover"
                           loading="lazy"
                         />
@@ -937,17 +1165,40 @@ export const DIYLibrary: React.FC<DIYLibraryProps> = ({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedGuide(null);
-                    if (onCloseGuideModal) onCloseGuideModal();
-                  }}
-                  className="nb-btn w-9 h-9 rounded-lg bg-white text-black flex items-center justify-center"
-                  aria-label="Close guide modal"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => toggleSaveCuratedOffline(selectedGuide)}
+                    className={`nb-btn h-9 px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 ${
+                      isKeySavedOffline(makeCuratedGuideKey(selectedGuide.id))
+                        ? 'bg-[#b7c6c2] text-black'
+                        : 'bg-white text-black hover:bg-[#f4f4f5]'
+                    }`}
+                  >
+                    {isKeySavedOffline(makeCuratedGuideKey(selectedGuide.id)) ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Saved Offline</span>
+                      </>
+                    ) : (
+                      <>
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Save Offline</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedGuide(null);
+                      if (onCloseGuideModal) onCloseGuideModal();
+                    }}
+                    className="nb-btn w-9 h-9 rounded-lg bg-white text-black flex items-center justify-center"
+                    aria-label="Close guide modal"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
               </div>
 
               {/* Mandatory Unplug-First Banner (Sec 5.2 / 14) */}
@@ -1191,14 +1442,37 @@ export const DIYLibrary: React.FC<DIYLibraryProps> = ({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setSelectedIfixitGuide(null)}
-                  className="nb-btn w-9 h-9 rounded-lg bg-white text-black flex items-center justify-center shrink-0"
-                  aria-label="Close iFixit guide modal"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => toggleSaveIfixitOffline(selectedIfixitGuide)}
+                    className={`nb-btn h-9 px-3 rounded-lg text-xs font-extrabold flex items-center gap-1.5 ${
+                      isKeySavedOffline(makeIfixitGuideKey(selectedIfixitGuide.guideId))
+                        ? 'bg-[#b7c6c2] text-black'
+                        : 'bg-white text-black hover:bg-[#f4f4f5]'
+                    }`}
+                  >
+                    {isKeySavedOffline(makeIfixitGuideKey(selectedIfixitGuide.guideId)) ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Saved Offline</span>
+                      </>
+                    ) : (
+                      <>
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Save Offline</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIfixitGuide(null)}
+                    className="nb-btn w-9 h-9 rounded-lg bg-white text-black flex items-center justify-center shrink-0"
+                    aria-label="Close iFixit guide modal"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
               </div>
 
               {/* Mandatory Unplug-First Banner */}
@@ -1431,6 +1705,8 @@ export const DIYLibrary: React.FC<DIYLibraryProps> = ({
                                   key={idx}
                                   src={imgUrl}
                                   alt={`${step.title} photo ${idx + 1}`}
+                                  width={320}
+                                  height={180}
                                   className="w-full h-32 object-cover border-2 border-black rounded-lg bg-[#f4f4f5]"
                                   loading="lazy"
                                 />

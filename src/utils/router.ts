@@ -17,7 +17,8 @@ export type AppView =
   | 'settings'
   | 'admin'
   | 'login'
-  | 'signup';
+  | 'signup'
+  | 'not_found';
 
 export interface RouteMatch {
   view: AppView;
@@ -105,7 +106,7 @@ export function matchRoute(pathname = window.location.pathname, search = window.
     return { view: 'signup', path: '/signup', query };
   }
 
-  return { view: 'home', path: '/', query };
+  return { view: 'not_found', path: cleanPath, query };
 }
 
 export function resolvePathForView(viewOrPath: string, paramId?: string): string {

@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { APIProvider, Map as GoogleMapComponent, AdvancedMarker, Pin } from '@vis.gl/react-google-maps';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { SparePart, ApplianceCategory } from '../types';
 import {
   Package,
@@ -21,7 +22,15 @@ import {
   Wrench,
 } from 'lucide-react';
 import { CATEGORIES_CONFIG } from '../utils/repairDatabase';
-import { IfixitShoppingPart, validateSparePartListing } from '../utils/repairLogic';
+import {
+  IfixitShoppingPart,
+  isValidPartTransition,
+  OSM_ATTRIBUTION,
+  OSM_TILE_URL,
+  PartLifecycleState,
+  roundCoordinates2Decimals,
+  validateSparePartListing,
+} from '../utils/repairLogic';
 import { useAuth } from '../firebase/authContext';
 import type { LoadState } from '../utils/store';
 
@@ -42,9 +51,61 @@ interface SparePartsExchangeProps {
   onReportConduct?: (targetType: 'part' | 'ticket' | 'provider' | 'message', targetId: string, reason: string) => void;
 }
 
-const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_WEB_API_KEY || '').trim();
-const MAPS_MAP_ID = (import.meta.env.VITE_GOOGLE_MAPS_MAP_ID || 'DEMO_MAP_ID').trim();
 const PAGE_SIZE = 20;
+
+const PartsLeafletMap: React.FC<{
+  parts: SparePart[];
+  onSelectPart: (part: SparePart) => void;
+}> = ({ parts, onSelectPart }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const markersRef = useRef<L.LayerGroup | null>(null);
+
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+    const map = L.map(containerRef.current, {
+      center: [12.9716, 77.6412],
+      zoom: 12,
+      zoomControl: true,
+    });
+    L.tileLayer(OSM_TILE_URL, {
+      attribution: OSM_ATTRIBUTION,
+      maxZoom: 19,
+    }).addTo(map);
+    const layer = L.layerGroup().addTo(map);
+    mapRef.current = map;
+    markersRef.current = layer;
+
+    return () => {
+      map.remove();
+      mapRef.current = null;
+      markersRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const layer = markersRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+    for (const part of parts) {
+      const approx = roundCoordinates2Decimals(part.lat || 12.9716, part.lng || 77.6412);
+      const icon = L.divIcon({
+        className: 'revive-part-pin',
+        iconSize: [28, 28],
+        iconAnchor: [14, 28],
+        html: `<div style="width:28px;height:28px;background:#ffe17c;border:2px solid #000;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;font-family:monospace;box-shadow:2px 2px 0 #000;">P</div>`,
+      });
+      const marker = L.marker([approx.lat, approx.lng], {
+        icon,
+        title: `${part.partName} (${part.location})`,
+      });
+      marker.on('click', () => onSelectPart(part));
+      marker.addTo(layer);
+    }
+  }, [parts, onSelectPart]);
+
+  return <div ref={containerRef} data-testid="osm-parts-map" className="h-[460px] w-full z-0" />;
+};
 
 export const SparePartsExchange: React.FC<SparePartsExchangeProps> = ({
   parts,
@@ -157,6 +218,15 @@ export const SparePartsExchange: React.FC<SparePartsExchangeProps> = ({
 
   const handleConfirmReservation = async () => {
     if (!selectedPartForReserve) return;
+    const currentStatus = (selectedPartForReserve.status || 'available') as PartLifecycleState;
+    if (!isValidPartTransition(currentStatus, 'reserved')) {
+      setToastMsg({
+        type: 'err',
+        text: `Cannot reserve part while status is "${currentStatus}".`,
+      });
+      setSelectedPartForReserve(null);
+      return;
+    }
     setReserveLoading(true);
     if (onReservePart) {
       const res = await onReservePart(
@@ -447,6 +517,9 @@ export const SparePartsExchange: React.FC<SparePartsExchangeProps> = ({
                           <img
                             src={sp.imageUrl}
                             alt={sp.name}
+                            width={320}
+                            height={160}
+                            loading="lazy"
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-contain p-2"
                           />
@@ -655,35 +728,17 @@ export const SparePartsExchange: React.FC<SparePartsExchangeProps> = ({
           </div>
         )}
 
-        {/* STATE 3 & 4: MAP VIEW */}
+        {/* STATE 3 & 4: MAP VIEW (Leaflet + OpenStreetMap) */}
         {partsState === 'loaded' && viewMode === 'map' && (
-          <div className="bg-white border-2 border-black rounded-2xl overflow-hidden nb-shadow-lg mb-8">
-            {MAPS_API_KEY ? (
-              <div className="h-[460px] w-full">
-                <APIProvider apiKey={MAPS_API_KEY}>
-                  <GoogleMapComponent
-                    defaultCenter={{ lat: 12.9716, lng: 77.6412 }}
-                    defaultZoom={12}
-                    mapId={MAPS_MAP_ID}
-                    className="w-full h-full"
-                  >
-                    {filteredParts.map((p) => (
-                      <AdvancedMarker
-                        key={p.id}
-                        position={{ lat: p.lat || 12.9716, lng: p.lng || 77.6412 }}
-                        onClick={() => setSelectedPartForReserve(p)}
-                      >
-                        <Pin background="#ffe17c" borderColor="#000000" glyphColor="#000000" />
-                      </AdvancedMarker>
-                    ))}
-                  </GoogleMapComponent>
-                </APIProvider>
-              </div>
-            ) : (
-              <div className="p-8 text-center text-xs font-bold text-neutral-700">
-                Map key unavailable — showing list inventory below.
-              </div>
-            )}
+          <div className="bg-white border-2 border-black rounded-2xl overflow-hidden nb-shadow-lg mb-8 relative z-0 isolate">
+            <PartsLeafletMap
+              parts={filteredParts}
+              onSelectPart={(p) => setSelectedPartForReserve(p)}
+            />
+            <div className="px-4 py-2 bg-[#ffe17c] border-t-2 border-black text-[11px] font-bold text-black flex items-center justify-between">
+              <span>Showing {filteredParts.length} community parts (rounded ~1 km until approved)</span>
+              <span className="font-mono">OpenStreetMap</span>
+            </div>
           </div>
         )}
 
@@ -1259,6 +1314,9 @@ export const SparePartsExchange: React.FC<SparePartsExchangeProps> = ({
                     <img
                       src={selectedIfixitPart.imageUrl}
                       alt={selectedIfixitPart.name}
+                      width={320}
+                      height={176}
+                      loading="lazy"
                       referrerPolicy="no-referrer"
                       className="h-full object-contain p-3"
                     />

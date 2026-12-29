@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "Revive Network — Electronics Repair & Triage",
+  "short_name": "ReviveNet",
+  "description": "Right-to-repair digital triage platform connecting broken household electronics with vetted local technicians, repair cafes, salvaged spare parts, and safety-gated DIY manuals.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#ffffff",
+  "theme_color": "#ffe17c",
+  "categories": ["utilities", "lifestyle", "productivity"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

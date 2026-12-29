@@ -139,6 +139,7 @@ export interface Technician {
 export type SparePartStatus =
   | 'available'
   | 'reserved'
+  | 'approved'
   | 'collected'
   | 'withdrawn'
   | 'removed';

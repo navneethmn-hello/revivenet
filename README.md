@@ -12,8 +12,8 @@ A mobile-first right-to-repair and digital triage platform connecting broken hou
 - **Deterministic High-Voltage Safety Gating**
   - Hard-locks lethal-hazard appliances (`microwave`, `geyser`) away from DIY teardowns and volunteer repairers, routing them strictly to verified `independent_pro` technicians with electrical qualification.
   - Enforces a **Mandatory Unplug-First Safety Check** (`Unplugged & Verified 0V`) before revealing DIY instructions, and blocks high-voltage components (microwave capacitors, transformers, magnetrons) from spare-parts listings.
-- **OpenStreetMap Local Fixer Map (`/map`)**
-  - Interactive Leaflet + OpenStreetMap directory displaying verified independent technicians, repair cafes, and community volunteers with user-controlled radius filtering (`5 km`, `10 km`, `25 km`), tier filters, and privacy-preserving rounded coordinates before booking acceptance.
+- **OpenStreetMap Local Fixer Map (`/map`, `/fixers`)**
+  - Interactive Leaflet + OpenStreetMap directory with server-proxied Nominatim geocoding (`GET /api/geo/search`, 1 req/sec throttle, 24-hour cache, `APP_URL`-derived `User-Agent`), radius filtering (`5 km`, `10 km`, `25 km`), tier filters, and coordinates rounded to 2 decimal places (~1 km) until booking acceptance.
 - **DIY Knowledge Base & iFixit API 2.0 Integration (`/diy`)**
   - Curated step-by-step guides with safety advisories alongside live **iFixit API 2.0** repair manual search (`/api/ifixit/guides/search`, `/api/ifixit/guides/:id`), tool/part lookups, and Google Search Grounding for part specs and safety bulletins.
 - **Spare Parts Exchange & iFixit Shopping Catalog (`/parts`)**
@@ -23,7 +23,7 @@ A mobile-first right-to-repair and digital triage platform connecting broken hou
   - Supports `customer`, `volunteer`, `independent_pro`, `organisation`, and `admin` roles via Firebase Authentication (plus quick sandbox test personas).
   - Generates SHA-256 tamper-evident Digital Repair Passports and computes empirical Life Cycle Assessment (LCA) e-waste and CO2e metrics.
 - **PWA Offline Support**
-  - Installable Progressive Web App with offline caching for DIY guides and triage workflows.
+  - Installable Progressive Web App (`manifest.webmanifest`, `sw.js`, `offline.html`, icons) with cache-first static assets/public DIY guides and network-first API handling.
 
 ---
 
@@ -72,8 +72,9 @@ Configure secrets via AI Studio **Settings -> Secrets** (or a local `.env` ignor
 | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | Yes (AI features) | Server-side Gemini diagnostics & DIY search grounding |
 | `IFIXIT_API_KEY` | Recommended | Authenticated `Authorization: Bearer` requests to iFixit API 2.0 |
-| `APP_URL` | Runtime-injected | Base application URL for server links & callbacks |
-| `VITE_GOOGLE_MAPS_API_KEY` / `GOOGLE_MAPS_WEB_API_KEY` | Optional | Optional map tiles/fallback where configured |
+| `APP_URL` | Runtime-injected | Base application URL for Nominatim `User-Agent` & server links |
+| `VITE_ENABLE_SANDBOX` | Optional (`false`) | Set to `true` to enable Quick Test Personas in production builds |
+| `VITE_FIREBASE_*` | Optional | Client-safe Firebase web configuration keys |
 
 ---
 

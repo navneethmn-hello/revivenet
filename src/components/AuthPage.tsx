@@ -19,6 +19,9 @@ interface AuthPageProps {
   nextPath?: string | null;
 }
 
+const SANDBOX_ENABLED =
+  import.meta.env.DEV || import.meta.env.VITE_ENABLE_SANDBOX === 'true';
+
 export const AuthPage: React.FC<AuthPageProps> = ({ mode: initialMode, nextPath }) => {
   const {
     signInWithGoogle,
@@ -106,7 +109,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode: initialMode, nextPath 
     <section className="min-h-[82vh] bg-nb-yellow-dots py-10 px-4 sm:px-6 lg:px-8">
       <div className="max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left: Primary Email / Google Form */}
-        <div className="lg:col-span-7 bg-white border-2 border-black rounded-2xl nb-shadow-xl overflow-hidden">
+        <div className={`${SANDBOX_ENABLED ? 'lg:col-span-7' : 'lg:col-span-8 lg:col-start-3'} bg-white border-2 border-black rounded-2xl nb-shadow-xl overflow-hidden`}>
           <div className="bg-[#171e19] text-white px-6 py-5 border-b-2 border-black flex items-center justify-between">
             <div>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-[#ffe17c] text-black text-[10px] font-mono font-extrabold rounded-md uppercase mb-2">
@@ -348,7 +351,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode: initialMode, nextPath 
           </div>
         </div>
 
-        {/* Right: Quick Test Personas & Role Access Explanation */}
+        {/* Right: Quick Test Personas (DEV / VITE_ENABLE_SANDBOX=true only) */}
+        {SANDBOX_ENABLED && (
         <div className="lg:col-span-5 space-y-5">
           <div className="bg-white border-2 border-black rounded-2xl p-6 nb-shadow-lg">
             <div className="flex items-center justify-between mb-3">
@@ -436,6 +440,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode: initialMode, nextPath 
             </div>
           </div>
         </div>
+        )}
       </div>
     </section>
   );
